@@ -185,5 +185,11 @@
     "Aplicar esta imagem como papel de parede?":  "將此圖像用作壁紙？",
     "Usar este áudio como toque do celular?":  "使用此音訊作為手機鈴聲嗎？",
     "Aplicar":  "申請",
-    "Toque":  "鈴聲"
+    "Toque":  "鈴聲",
+    "__how_step_1":  "開啟影片應用程式並點選「分享」。",
+    "__how_step_2":  "點選「複製連結」並返回 Vera。",
+    "__how_step_3":  "貼上，點選「分析」並選擇格式。",
+    "__home_step_1":  "在影片應用程式中複製連結或使用「分享」。",
+    "__home_step_2":  "貼到此處並點選「分析」。",
+    "__home_step_3":  "選擇格式並直接下載到圖庫。"
 }

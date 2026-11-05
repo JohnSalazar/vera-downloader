@@ -185,5 +185,11 @@
     "Aplicar esta imagem como papel de parede?":  "Zastosować ten obraz jako tapetę?",
     "Usar este áudio como toque do celular?":  "Użyć tego dźwięku jako dzwonka telefonu komórkowego?",
     "Aplicar":  "Zastosuj",
-    "Toque":  "Dzwonek"
+    "Toque":  "Dzwonek",
+    "__how_step_1":  "Otwórz aplikację z filmem i dotknij Udostępnij.",
+    "__how_step_2":  "Dotknij Kopiuj link i wróć do Vera.",
+    "__how_step_3":  "Wklej, dotknij Analizuj i wybierz format.",
+    "__home_step_1":  "Skopiuj link w aplikacji z filmem lub użyj Udostępnij.",
+    "__home_step_2":  "Wklej tutaj i dotknij Analizuj.",
+    "__home_step_3":  "Wybierz format i pobierz bezpośrednio do galerii."
 }

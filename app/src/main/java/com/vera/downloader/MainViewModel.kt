@@ -309,7 +309,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             val app = getApplication<Application>()
             if (record.isRunning) Downloads.cancel(app, record.id)
             val uri = record.localUri?.let { Uri.parse(it) }
-            if (uri != null) {
+            if (uri != null && !record.isImported) {
                 runCatching { app.contentResolver.delete(uri, null, null) }
             }
             Graph.history.delete(record.id)
@@ -321,7 +321,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             val app = getApplication<Application>()
             Graph.history.state.value.filter { it.isDone || it.status == "ERROR" }.forEach { record ->
-                record.localUri?.let { runCatching { app.contentResolver.delete(Uri.parse(it), null, null) } }
+                if (!record.isImported) {
+                    record.localUri?.let { runCatching { app.contentResolver.delete(Uri.parse(it), null, null) } }
+                }
             }
             Graph.history.clearFinished()
         }

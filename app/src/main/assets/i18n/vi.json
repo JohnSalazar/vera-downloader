@@ -185,5 +185,11 @@
     "Aplicar esta imagem como papel de parede?":  "Áp dụng hình ảnh này làm hình nền?",
     "Usar este áudio como toque do celular?":  "Sử dụng âm thanh này làm nhạc chuông điện thoại di động?",
     "Aplicar":  "Áp dụng",
-    "Toque":  "Nhạc chuông"
+    "Toque":  "Nhạc chuông",
+    "__how_step_1":  "Mở ứng dụng video và nhấn Chia sẻ.",
+    "__how_step_2":  "Nhấn Sao chép liên kết và quay lại Vera.",
+    "__how_step_3":  "Dán, nhấn Phân tích và chọn định dạng.",
+    "__home_step_1":  "Sao chép liên kết trong ứng dụng video hoặc dùng Chia sẻ.",
+    "__home_step_2":  "Dán vào đây và nhấn Phân tích.",
+    "__home_step_3":  "Chọn định dạng và tải thẳng vào thư viện."
 }

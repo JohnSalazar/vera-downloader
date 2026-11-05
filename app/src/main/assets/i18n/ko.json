@@ -185,5 +185,11 @@
     "Aplicar esta imagem como papel de parede?":  "이 이미지를 배경화면으로 적용하시겠습니까?",
     "Usar este áudio como toque do celular?":  "이 오디오를 휴대폰 벨소리로 사용하시겠습니까?",
     "Aplicar":  "적용",
-    "Toque":  "벨소리"
+    "Toque":  "벨소리",
+    "__how_step_1":  "동영상 앱을 열고 공유를 누르세요.",
+    "__how_step_2":  "링크 복사를 누르고 Vera로 돌아오세요.",
+    "__how_step_3":  "붙여넣고 분석을 누른 다음 형식을 선택하세요.",
+    "__home_step_1":  "동영상 앱에서 링크를 복사하거나 공유를 사용하세요.",
+    "__home_step_2":  "여기에 붙여넣고 분석을 누르세요.",
+    "__home_step_3":  "형식을 선택하고 갤러리에 바로 다운로드하세요."
 }

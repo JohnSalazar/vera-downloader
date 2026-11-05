@@ -39,7 +39,7 @@ object AudioExtractor {
                 info.offset = 0
                 info.size = size
                 info.presentationTimeUs = extractor.sampleTime
-                info.flags = extractor.sampleFlags
+                info.flags = sampleBufferFlags(extractor.sampleFlags)
                 muxer.writeSampleData(outTrack, buffer, info)
                 if (!extractor.advance()) break
             }

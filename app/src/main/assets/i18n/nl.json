@@ -185,5 +185,11 @@
     "Aplicar esta imagem como papel de parede?":  "Deze afbeelding als achtergrond toepassen?",
     "Usar este áudio como toque do celular?":  "Deze audio gebruiken als beltoon voor een mobiele telefoon?",
     "Aplicar":  "Toepassen",
-    "Toque":  "Beltoon"
+    "Toque":  "Beltoon",
+    "__how_step_1":  "Open de video-app en tik op Delen.",
+    "__how_step_2":  "Tik op Link kopiëren en ga terug naar Vera.",
+    "__how_step_3":  "Plak, tik op Analyseren en kies het formaat.",
+    "__home_step_1":  "Kopieer de link in de video-app of gebruik Delen.",
+    "__home_step_2":  "Plak hier en tik op Analyseren.",
+    "__home_step_3":  "Kies het formaat en download rechtstreeks naar de galerij."
 }

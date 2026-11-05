@@ -150,7 +150,7 @@ object Mp4Remuxer {
         info.offset = 0
         info.size = size
         info.presentationTimeUs = extractor.sampleTime
-        info.flags = extractor.sampleFlags
+        info.flags = sampleBufferFlags(extractor.sampleFlags)
         muxer.writeSampleData(outputTrack, buffer, info)
         return extractor.advance()
     }
@@ -175,7 +175,7 @@ object Mp4Remuxer {
             info.offset = 0
             info.size = size
             info.presentationTimeUs = extractor.sampleTime
-            info.flags = extractor.sampleFlags
+            info.flags = sampleBufferFlags(extractor.sampleFlags)
             muxer.writeSampleData(outputTrack, buffer, info)
             if (!extractor.advance()) break
         }

@@ -10,6 +10,7 @@
 .cxx
 build-log.txt
 .kotlin/
+__pycache__/
 
 *.jks
 *.keystore

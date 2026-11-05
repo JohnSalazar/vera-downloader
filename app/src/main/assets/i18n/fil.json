@@ -185,5 +185,11 @@
     "Aplicar esta imagem como papel de parede?":  "Ilapat ang larawang ito bilang wallpaper?",
     "Usar este áudio como toque do celular?":  "Gamitin ang audio na ito bilang ringtone ng cell phone?",
     "Aplicar":  "Mag-apply",
-    "Toque":  "Ringtone"
+    "Toque":  "Ringtone",
+    "__how_step_1":  "Buksan ang app ng video at i-tap ang Ibahagi.",
+    "__how_step_2":  "I-tap ang Kopyahin ang link at bumalik sa Vera.",
+    "__how_step_3":  "I-paste, i-tap ang Suriin at piliin ang format.",
+    "__home_step_1":  "Kopyahin ang link sa app ng video o gamitin ang Ibahagi.",
+    "__home_step_2":  "I-paste dito at i-tap ang Suriin.",
+    "__home_step_3":  "Piliin ang format at i-download nang direkta sa gallery."
 }

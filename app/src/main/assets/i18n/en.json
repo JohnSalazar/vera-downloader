@@ -185,5 +185,11 @@
     "Aplicar esta imagem como papel de parede?":  "Apply this image as wallpaper?",
     "Usar este áudio como toque do celular?":  "Use this audio as a cell phone ringtone?",
     "Aplicar":  "Apply",
-    "Toque":  "Ringtone"
+    "Toque":  "Ringtone",
+    "__how_step_1":  "Open the video app and tap Share.",
+    "__how_step_2":  "Tap Copy link and return to Vera.",
+    "__how_step_3":  "Paste, tap Analyze and choose the format.",
+    "__home_step_1":  "Copy the link in the video app or use Share.",
+    "__home_step_2":  "Paste here and tap Analyze.",
+    "__home_step_3":  "Choose the format and download straight to your gallery."
 }

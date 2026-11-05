@@ -46,6 +46,8 @@ data class DownloadRecord(
 
     val isDone: Boolean get() = status == Status.DONE
     val isRunning: Boolean get() = status == Status.RUNNING || status == Status.QUEUED
+    // Version 1.1 imported references point to originals the app must never delete.
+    val isImported: Boolean get() = platform == "LOCAL"
 }
 
 class HistoryDb(context: Context) : SQLiteOpenHelper(context, "vera.db", null, 1) {

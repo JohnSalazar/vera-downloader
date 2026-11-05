@@ -1,5 +1,12 @@
 # Vera Downloader
 
+> The original social-platform flow has been restored at the user's request, with
+> translations for the six tutorial steps and protection for files imported in1.1.0.
+> Current validation: [rollback report](docs/handoff/retorno-fluxo-original.md).
+
+Current source: **1.0.1 (versionCode 3)**. The owner confirmed the restored flow and
+translations on the Android emulator. No new signed GitHub Release was published.
+
 Vera Downloader is a native Android app for saving **videos, photos, and audio** from
 **TikTok, YouTube, Instagram, and Facebook**. Paste a link or share it from another app,
 preview the media, and download it to your gallery.
@@ -114,6 +121,11 @@ Do not commit `local.properties`, keystores, or signing passwords.
 
 ### Install from a GitHub Release
 
+The release below is the historical **1.0.0**, not the current1.0.1 source. Build the
+current source to obtain the six tutorial translations and compatibility fixes.
+Do not downgrade an existing1.1.0 installation to the historical APK: its code does
+not protect originals referenced by imported history entries.
+
 A signed, installable APK is published on GitHub Releases:
 
 **https://github.com/JohnSalazar/vera-downloader/releases/latest**
@@ -167,22 +179,33 @@ adb install -r vera-downloader-v1.0.0.apk
 adb shell am start -n com.vera.downloader/.MainActivity
 ```
 
-If an older debug build is installed with a different signing key, uninstall it first:
-
-```bash
-adb uninstall com.vera.downloader
-adb install vera-downloader-v1.0.0.apk
-```
-
-Uninstalling removes local history and settings but not files already saved in the gallery.
+Updates must use the same signing key and a nondecreasing versionCode. If Android
+rejects the signature, obtain a matching build; do not uninstall just to force an
+update. Uninstalling removes local history and settings.
 
 #### Updating a GitHub release install
 
 Download and install a newer APK over the existing app. Future releases must be signed with
-the same key; otherwise Android requires an uninstall first. The in-app **Check for updates**
+the same key. The in-app **Check for updates**
 action uses Google Play and only works for a Play Store installation.
 
 ### Install a local build with ADB
+
+```bash
+adb install -r app/build/outputs/apk/debug/app-debug.apk
+adb shell am start -n com.vera.downloader/.MainActivity
+```
+
+### Validation
+
+```bash
+./gradlew :app:assembleDebug :app:testDebugUnitTest :app:lintDebug --no-daemon
+python -m unittest discover -s tests -v
+```
+
+The final validation passed6 JVM tests and4 translation tests; lint reported zero
+errors and27 warnings. The translation tests cover the six steps across30 languages.
+Global code coverage was not measured. See the handoff for native QA and limits.
 
 ## How to use
 

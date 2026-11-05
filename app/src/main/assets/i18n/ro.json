@@ -185,5 +185,11 @@
     "Aplicar esta imagem como papel de parede?":  "Aplicați această imagine ca tapet?",
     "Usar este áudio como toque do celular?":  "Folosiți acest sunet ca ton de apel pentru telefonul mobil?",
     "Aplicar":  "Aplicați",
-    "Toque":  "Ton de apel"
+    "Toque":  "Ton de apel",
+    "__how_step_1":  "Deschide aplicația videoclipului și atinge Distribuie.",
+    "__how_step_2":  "Atinge Copiază linkul și revino la Vera.",
+    "__how_step_3":  "Lipește, atinge Analizează și alege formatul.",
+    "__home_step_1":  "Copiază linkul în aplicația videoclipului sau folosește Distribuie.",
+    "__home_step_2":  "Lipește aici și atinge Analizează.",
+    "__home_step_3":  "Alege formatul și descarcă direct în galerie."
 }

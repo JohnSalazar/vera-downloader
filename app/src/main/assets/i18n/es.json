@@ -185,5 +185,11 @@
     "Aplicar esta imagem como papel de parede?":  "¿Aplicar esta imagen como fondo de pantalla?",
     "Usar este áudio como toque do celular?":  "¿Usar este audio como tono de llamada del celular?",
     "Aplicar":  "Aplicar",
-    "Toque":  "Tono de llamada"
+    "Toque":  "Tono de llamada",
+    "__how_step_1":  "Abre la app del vídeo y toca Compartir.",
+    "__how_step_2":  "Toca Copiar enlace y vuelve a Vera.",
+    "__how_step_3":  "Pega, toca Analizar y elige el formato.",
+    "__home_step_1":  "Copia el enlace en la app del vídeo o usa Compartir.",
+    "__home_step_2":  "Pega aquí y toca Analizar.",
+    "__home_step_3":  "Elige el formato y descarga directamente a la galería."
 }

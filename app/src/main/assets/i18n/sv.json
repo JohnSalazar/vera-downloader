@@ -185,5 +185,11 @@
     "Aplicar esta imagem como papel de parede?":  "Vill du använda den här bilden som bakgrund?",
     "Usar este áudio como toque do celular?":  "Vill du använda detta ljud som en ringsignal för mobiltelefon?",
     "Aplicar":  "Ansök",
-    "Toque":  "Ringsignal"
+    "Toque":  "Ringsignal",
+    "__how_step_1":  "Öppna videons app och tryck på Dela.",
+    "__how_step_2":  "Tryck på Kopiera länk och återgå till Vera.",
+    "__how_step_3":  "Klistra in, tryck på Analysera och välj format.",
+    "__home_step_1":  "Kopiera länken i videons app eller använd Dela.",
+    "__home_step_2":  "Klistra in här och tryck på Analysera.",
+    "__home_step_3":  "Välj format och ladda ned direkt till galleriet."
 }

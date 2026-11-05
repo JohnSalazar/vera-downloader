@@ -185,5 +185,11 @@
     "Aplicar esta imagem como papel de parede?":  "Gunakan imej ini sebagai kertas dinding?",
     "Usar este áudio como toque do celular?":  "Gunakan audio ini sebagai nada dering telefon bimbit?",
     "Aplicar":  "Mohon",
-    "Toque":  "Nada dering"
+    "Toque":  "Nada dering",
+    "__how_step_1":  "Buka aplikasi video dan ketik Kongsi.",
+    "__how_step_2":  "Ketik Salin pautan dan kembali ke Vera.",
+    "__how_step_3":  "Tampal, ketik Analisis dan pilih format.",
+    "__home_step_1":  "Salin pautan dalam aplikasi video atau gunakan Kongsi.",
+    "__home_step_2":  "Tampal di sini dan ketik Analisis.",
+    "__home_step_3":  "Pilih format dan muat turun terus ke galeri."
 }

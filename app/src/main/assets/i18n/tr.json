@@ -185,5 +185,11 @@
     "Aplicar esta imagem como papel de parede?":  "Bu resim duvar kağıdı olarak uygulansın mı?",
     "Usar este áudio como toque do celular?":  "Bu ses cep telefonu zil sesi olarak kullanılsın mı?",
     "Aplicar":  "Uygula",
-    "Toque":  "Zil sesi"
+    "Toque":  "Zil sesi",
+    "__how_step_1":  "Videonun uygulamasını açın ve Paylaş'a dokunun.",
+    "__how_step_2":  "Bağlantıyı kopyala'ya dokunun ve Vera'ya dönün.",
+    "__how_step_3":  "Yapıştırın, Analiz et'e dokunun ve biçimi seçin.",
+    "__home_step_1":  "Video uygulamasında bağlantıyı kopyalayın veya Paylaş'ı kullanın.",
+    "__home_step_2":  "Buraya yapıştırın ve Analiz et'e dokunun.",
+    "__home_step_3":  "Biçimi seçin ve doğrudan galeriye indirin."
 }

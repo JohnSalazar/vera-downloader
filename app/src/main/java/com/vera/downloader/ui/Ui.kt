@@ -413,9 +413,9 @@ private fun HowToScreen(vm: MainViewModel) {
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
         }
-        item { StepCard("1", "Abra o app do vídeo e toque em Compartilhar.") }
-        item { StepCard("2", "Toque em Copiar link e volte ao Vera.") }
-        item { StepCard("3", "Cole, toque em Analisar e escolha o formato.") }
+        item { StepCard("1", "__how_step_1") }
+        item { StepCard("2", "__how_step_2") }
+        item { StepCard("3", "__how_step_3") }
         item {
             Button(
                 onClick = { vm.openTikTok() },
@@ -710,9 +710,9 @@ private fun HowItWorks() {
     Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
         Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Text("Como funciona", fontWeight = FontWeight.Bold)
-            StepRow("1", "Copie o link no app do vídeo ou use Compartilhar.")
-            StepRow("2", "Cole aqui e toque em Analisar.")
-            StepRow("3", "Escolha o formato e baixe direto para a galeria.")
+            StepRow("1", "__home_step_1")
+            StepRow("2", "__home_step_2")
+            StepRow("3", "__home_step_3")
         }
     }
 }

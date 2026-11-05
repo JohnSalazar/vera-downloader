@@ -185,5 +185,11 @@
     "Aplicar esta imagem como papel de parede?":  "Appliquer cette image comme fond d\u0027écran ?",
     "Usar este áudio como toque do celular?":  "Utiliser cet audio comme sonnerie de téléphone portable ?",
     "Aplicar":  "Postuler",
-    "Toque":  "Sonnerie"
+    "Toque":  "Sonnerie",
+    "__how_step_1":  "Ouvrez l'application de la vidéo et appuyez sur Partager.",
+    "__how_step_2":  "Appuyez sur Copier le lien et revenez à Vera.",
+    "__how_step_3":  "Collez le lien, appuyez sur Analyser et choisissez le format.",
+    "__home_step_1":  "Copiez le lien dans l'application de la vidéo ou utilisez Partager.",
+    "__home_step_2":  "Collez ici et appuyez sur Analyser.",
+    "__home_step_3":  "Choisissez le format et téléchargez directement dans la galerie."
 }

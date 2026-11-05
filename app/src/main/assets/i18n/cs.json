@@ -185,5 +185,11 @@
     "Aplicar esta imagem como papel de parede?":  "Použít tento obrázek jako tapetu?",
     "Usar este áudio como toque do celular?":  "Použít tento zvuk jako vyzváněcí tón mobilního telefonu?",
     "Aplicar":  "Použít",
-    "Toque":  "Vyzváněcí tón"
+    "Toque":  "Vyzváněcí tón",
+    "__how_step_1":  "Otevřete aplikaci s videem a klepněte na Sdílet.",
+    "__how_step_2":  "Klepněte na Kopírovat odkaz a vraťte se do aplikace Vera.",
+    "__how_step_3":  "Vložte odkaz, klepněte na Analyzovat a vyberte formát.",
+    "__home_step_1":  "Zkopírujte odkaz v aplikaci s videem nebo použijte Sdílet.",
+    "__home_step_2":  "Vložte sem a klepněte na Analyzovat.",
+    "__home_step_3":  "Vyberte formát a stáhněte přímo do galerie."
 }

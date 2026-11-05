@@ -102,7 +102,7 @@ object I18n {
         LANGUAGES.firstOrNull { it.code == code }?.label ?: code
 
     fun translate(lang: String, text: String): String {
-        if (lang == "pt-BR" || text.isBlank()) return text
+        if (text.isBlank()) return text
         val dictionary = dictionaries[lang] ?: return text
 
         dictionary[text]?.let { return it }

@@ -48,6 +48,48 @@ data class DownloadRecord(
     val isRunning: Boolean get() = status == Status.RUNNING || status == Status.QUEUED
     // Version 1.1 imported references point to originals the app must never delete.
     val isImported: Boolean get() = platform == "LOCAL"
+    val isAudio: Boolean
+        get() = kind == com.vera.downloader.core.MediaKind.AUDIO.name ||
+            mime.startsWith("audio/", ignoreCase = true)
+    val canShare: Boolean get() = isDone && !localUri.isNullOrBlank()
+
+    fun matches(sourceUrl: String, kind: String, quality: String?): Boolean =
+        this.sourceUrl == sourceUrl &&
+            this.kind == kind &&
+            (this.quality ?: "") == (quality ?: "")
+}
+
+object DownloadRules {
+    fun selectPrimaryItem(
+        items: List<com.vera.downloader.core.MediaItem>,
+        hdPreferred: Boolean
+    ): com.vera.downloader.core.MediaItem? {
+        val videos = items.filter {
+            it.kind == com.vera.downloader.core.MediaKind.VIDEO && it.slideshowImages.isEmpty()
+        }
+        if (videos.isNotEmpty()) {
+            return if (hdPreferred) videos.first() else videos.last()
+        }
+        val images = items.filter { it.kind == com.vera.downloader.core.MediaKind.IMAGE }
+        if (images.size == 1) return images.first()
+        if (images.size > 1) return null
+        return items.firstOrNull()
+    }
+
+    fun pendingBatchImages(
+        sourceUrl: String,
+        items: List<com.vera.downloader.core.MediaItem>,
+        history: List<DownloadRecord>
+    ): List<com.vera.downloader.core.MediaItem> {
+        val images = items.filter { it.kind == com.vera.downloader.core.MediaKind.IMAGE }
+        if (images.size <= 1) return emptyList()
+        return images.filter { image ->
+            history.none { record ->
+                (record.isDone || record.isRunning) &&
+                    record.matches(sourceUrl, image.kind.name, image.quality)
+            }
+        }
+    }
 }
 
 class HistoryDb(context: Context) : SQLiteOpenHelper(context, "vera.db", null, 1) {

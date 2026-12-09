@@ -198,7 +198,7 @@ class DownloadWorker(
             }
             val uri = saveToGallery(finalFile, fileName, mime, kind)
             Graph.history.done(id, uri.toString())
-            notifyDone(id, title, uri, mime)
+            notifyDone(id, title, uri, mime, kind)
             videoFile.delete()
             finalFile.delete()
             Result.success()
@@ -504,10 +504,16 @@ class DownloadWorker(
         return foreground(0, 0, title)
     }
 
-    private fun notifyDone(id: Long, title: String, uri: Uri, mime: String) {
-        val open = Intent(Intent.ACTION_VIEW)
-            .setDataAndType(uri, mime)
-            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+    private fun notifyDone(id: Long, title: String, uri: Uri, mime: String, kind: String) {
+        val open = if (kind == MediaKind.AUDIO.name || mime.startsWith("audio/", ignoreCase = true)) {
+            Intent(applicationContext, MainActivity::class.java)
+                .putExtra("play_audio_id", id)
+                .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+        } else {
+            Intent(Intent.ACTION_VIEW)
+                .setDataAndType(uri, mime)
+                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
         val pending = PendingIntent.getActivity(
             applicationContext, id.toInt(), open,
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT

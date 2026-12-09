@@ -66,6 +66,11 @@ class MainActivity : ComponentActivity() {
 
     private fun handleIntent(intent: Intent?) {
         if (intent == null) return
+        val audioId = intent.getLongExtra("play_audio_id", -1L)
+        if (audioId > 0L) {
+            viewModel.openAudioById(audioId)
+            return
+        }
         val text = when (intent.action) {
             Intent.ACTION_SEND -> intent.getStringExtra(Intent.EXTRA_TEXT)
             Intent.ACTION_VIEW -> intent.dataString

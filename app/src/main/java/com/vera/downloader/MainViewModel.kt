@@ -16,19 +16,20 @@ import com.vera.downloader.core.MediaItem
 import com.vera.downloader.core.MediaKind
 import com.vera.downloader.core.ParseResult
 import com.vera.downloader.data.DownloadRecord
+import com.vera.downloader.data.DownloadRules
 import com.vera.downloader.data.Graph
 import com.vera.downloader.data.SettingsState
 import com.vera.downloader.download.Downloads
-import com.vera.downloader.download.EnqueueResult
-import com.vera.downloader.download.EnqueueState
 import com.vera.downloader.overlay.TikTokOverlayService
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 
 sealed interface Screen {
     data object Home : Screen
@@ -48,7 +49,8 @@ data class UiState(
     val error: String? = null,
     val history: List<DownloadRecord> = emptyList(),
     val settings: SettingsState = SettingsState(),
-    val toast: String? = null
+    val toast: String? = null,
+    val playingAudio: DownloadRecord? = null
 )
 
 class MainViewModel(application: Application) : AndroidViewModel(application) {
@@ -86,7 +88,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun parse(text: String? = null, allowAutoDownload: Boolean = false) {
+    fun parse(
+        text: String? = null,
+        allowAutoDownload: Boolean = false,
+        startDownload: Boolean = false
+    ) {
         val value = (text ?: _state.value.input).trim()
         if (value.isEmpty()) return
         val urls = LinkDetector.extractAll(value)
@@ -99,16 +105,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             try {
                 val result = Graph.parsers.parse(value)
                 _state.update { it.copy(loading = false, result = result, screen = Screen.Preview) }
-                if (allowAutoDownload && _state.value.settings.autoDownload) {
-                    val autoItem = result.items.firstOrNull {
-                        it.kind == MediaKind.VIDEO && it.slideshowImages.isEmpty()
-                    } ?: result.items.firstOrNull { it.kind == MediaKind.IMAGE }
-                        ?: result.items.firstOrNull()
+                val shouldDownload = startDownload ||
+                    (allowAutoDownload && _state.value.settings.autoDownload)
+                if (shouldDownload) {
+                    val autoItem = DownloadRules.selectPrimaryItem(
+                        result.items,
+                        _state.value.settings.hdPreferred
+                    )
                     if (autoItem != null) {
-                        val enqueued = Downloads.enqueue(getApplication(), result, autoItem)
-                        _state.update {
-                            it.copy(toast = enqueueToast(enqueued, automatic = true))
-                        }
+                        Downloads.enqueue(getApplication(), result, autoItem)
                     }
                 }
             } catch (throwable: Throwable) {
@@ -130,31 +135,21 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private fun batchDownload(urls: List<String>) {
         _state.update { it.copy(loading = true, error = null) }
         viewModelScope.launch {
-            var queued = 0
-            var skipped = 0
-            var failed = 0
             for (url in urls) {
                 try {
                     val result = Graph.parsers.parse(url)
                     val item = result.items.firstOrNull { it.kind == MediaKind.VIDEO }
                         ?: result.items.firstOrNull()
                     if (item != null) {
-                        when (Downloads.enqueue(getApplication(), result, item).state) {
-                            EnqueueState.NEW -> queued++
-                            else -> skipped++
-                        }
-                    } else {
-                        failed++
+                        Downloads.enqueue(getApplication(), result, item)
                     }
                 } catch (_: Throwable) {
-                    failed++
                 }
             }
             _state.update {
                 it.copy(
                     loading = false,
-                    screen = Screen.History,
-                    toast = "$queued adicionados, $skipped já existentes, $failed falharam"
+                    screen = Screen.History
                 )
             }
         }
@@ -168,25 +163,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun download(item: MediaItem) {
         val result = _state.value.result ?: return
-        val enqueued = Downloads.enqueue(getApplication(), result, item)
-        _state.update { it.copy(toast = enqueueToast(enqueued)) }
+        Downloads.enqueue(getApplication(), result, item)
     }
 
     fun downloadItems(items: List<MediaItem>) {
         val result = _state.value.result ?: return
         if (items.isEmpty()) return
-        val results = items.map { Downloads.enqueue(getApplication(), result, it) }
-        val added = results.count { it.state == EnqueueState.NEW }
-        val existing = results.size - added
-        _state.update {
-            it.copy(
-                toast = when {
-                    added > 0 && existing > 0 -> "$added adicionados, $existing já existentes"
-                    added > 0 -> "$added downloads adicionados"
-                    else -> "Tudo já baixado ou na fila"
-                }
-            )
-        }
+        items.forEach { Downloads.enqueue(getApplication(), result, it) }
     }
 
     fun downloadFirst(kind: MediaKind) {
@@ -202,18 +185,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun downloadAll() {
         val result = _state.value.result ?: return
         if (result.items.isEmpty()) return
-        val results = result.items.map { Downloads.enqueue(getApplication(), result, it) }
-        val added = results.count { it.state == EnqueueState.NEW }
-        val existing = results.size - added
-        _state.update {
-            it.copy(
-                toast = when {
-                    added > 0 && existing > 0 -> "$added adicionados, $existing já existentes"
-                    added > 0 -> "$added downloads adicionados"
-                    else -> "Tudo já baixado ou na fila"
-                }
-            )
-        }
+        result.items.forEach { Downloads.enqueue(getApplication(), result, it) }
     }
 
     fun retryAllErrors() {
@@ -224,36 +196,22 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (urls.isEmpty()) return
         _state.update { it.copy(loading = true) }
         viewModelScope.launch {
-            var queued = 0
             for (url in urls) {
                 try {
                     val result = Graph.parsers.parse(url)
                     val item = result.items.firstOrNull { it.kind == MediaKind.VIDEO }
                         ?: result.items.firstOrNull()
                     if (item != null) {
-                        if (Downloads.enqueue(getApplication(), result, item).state == EnqueueState.NEW) {
-                            queued++
-                        }
+                        Downloads.enqueue(getApplication(), result, item)
                     }
                 } catch (_: Throwable) {
                 }
             }
             _state.update {
-                it.copy(loading = false, toast = "$queued tentativas adicionadas à fila")
+                it.copy(loading = false)
             }
         }
     }
-
-    private fun enqueueToast(result: EnqueueResult, automatic: Boolean = false): String =
-        when (result.state) {
-            EnqueueState.DONE -> "Este item já foi baixado"
-            EnqueueState.QUEUED -> "Este download já está na fila"
-            EnqueueState.NEW -> if (automatic) {
-                "Download automático iniciado"
-            } else {
-                "Download adicionado à fila"
-            }
-        }
 
     fun showToast(message: String) {
         _state.update { it.copy(toast = message) }
@@ -284,6 +242,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun open(record: DownloadRecord) {
+        if (record.isAudio && !record.localUri.isNullOrBlank()) {
+            _state.update { it.copy(playingAudio = record) }
+            return
+        }
+        openExternal(record)
+    }
+
+    fun openExternal(record: DownloadRecord) {
         val uri = record.localUri?.let { Uri.parse(it) } ?: return
         val intent = Intent(Intent.ACTION_VIEW)
             .setDataAndType(uri, record.mime)
@@ -292,7 +258,26 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             .onFailure { _state.update { state -> state.copy(toast = "Nenhum app para abrir este arquivo") } }
     }
 
+    fun closeAudioPlayer() {
+        _state.update { it.copy(playingAudio = null) }
+    }
+
+    fun openAudioById(id: Long) {
+        if (id <= 0L) return
+        viewModelScope.launch {
+            val found = _state.value.history.firstOrNull { it.id == id }
+                ?: withTimeoutOrNull(1500) {
+                    Graph.history.state.firstOrNull { list -> list.any { it.id == id } }
+                        ?.firstOrNull { it.id == id }
+                }
+            if (found != null && found.isDone && found.isAudio && !found.localUri.isNullOrBlank()) {
+                _state.update { it.copy(playingAudio = found) }
+            }
+        }
+    }
+
     fun share(record: DownloadRecord) {
+        if (!record.canShare) return
         val uri = record.localUri?.let { Uri.parse(it) } ?: return
         val send = Intent(Intent.ACTION_SEND)
             .setType(record.mime)
@@ -313,7 +298,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 runCatching { app.contentResolver.delete(uri, null, null) }
             }
             Graph.history.delete(record.id)
-            _state.update { it.copy(toast = "Download removido") }
+            _state.update {
+                it.copy(
+                    toast = "Download removido",
+                    playingAudio = if (it.playingAudio?.id == record.id) null else it.playingAudio
+                )
+            }
         }
     }
 
@@ -326,6 +316,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
             }
             Graph.history.clearFinished()
+            _state.update { it.copy(playingAudio = null) }
         }
     }
 
@@ -385,9 +376,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 val item = result.items.firstOrNull { it.kind == MediaKind.VIDEO }
                     ?: result.items.firstOrNull()
                 if (item == null) error("Nenhuma mídia disponível")
-                val enqueued = Downloads.enqueue(getApplication(), result, item)
+                Downloads.enqueue(getApplication(), result, item)
                 _state.update {
-                    it.copy(loading = false, toast = enqueueToast(enqueued))
+                    it.copy(loading = false)
                 }
             } catch (throwable: Throwable) {
                 _state.update {

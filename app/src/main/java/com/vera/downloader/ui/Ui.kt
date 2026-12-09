@@ -5,6 +5,8 @@ import com.vera.downloader.R
 import android.app.Activity
 import android.content.Context
 import android.content.Intent
+import android.media.AudioAttributes
+import android.media.MediaPlayer
 import android.net.Uri
 import android.provider.Settings as AndroidSettings
 import androidx.activity.compose.BackHandler
@@ -56,6 +58,7 @@ import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.OpenInBrowser
 import androidx.compose.material.icons.filled.OpenInNew
+import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PersonAdd
 import androidx.compose.material.icons.filled.PhotoCamera
 import androidx.compose.material.icons.filled.PlayArrow
@@ -92,6 +95,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Slider
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
@@ -105,6 +109,7 @@ import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -131,6 +136,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import com.vera.downloader.BuildConfig
@@ -148,10 +154,12 @@ import com.google.android.play.core.install.model.AppUpdateType
 import com.google.android.play.core.install.model.UpdateAvailability
 import com.vera.downloader.core.Platform
 import com.vera.downloader.data.DownloadRecord
+import com.vera.downloader.data.DownloadRules
 import com.vera.downloader.data.Status
 import com.vera.downloader.ui.theme.VeraCyan
 import com.vera.downloader.ui.theme.VeraPink
 import com.vera.downloader.ui.theme.VeraPurple
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 @Composable
@@ -221,6 +229,21 @@ fun VeraRoot(vm: MainViewModel) {
                     Screen.Feedback -> FeedbackScreen(vm)
                 }
             }
+        }
+        state.playingAudio?.let { audio ->
+            AudioPlayerDialog(
+                record = audio,
+                onDismiss = { vm.closeAudioPlayer() },
+                onShare = if (audio.canShare) {
+                    { vm.share(audio) }
+                } else {
+                    null
+                },
+                onOpenExternal = {
+                    vm.closeAudioPlayer()
+                    vm.openExternal(audio)
+                }
+            )
         }
     }
     }
@@ -582,7 +605,7 @@ private fun PasteCard(state: UiState, vm: MainViewModel) {
                     Text("Colar")
                 }
                 Button(
-                    onClick = { vm.parse() },
+                    onClick = { vm.parse(startDownload = true) },
                     enabled = state.input.isNotBlank() && !state.loading,
                     modifier = Modifier.weight(1f)
                 ) {
@@ -622,7 +645,7 @@ private fun ErrorCard(message: String, vm: MainViewModel) {
             }
             Text(message, style = MaterialTheme.typography.bodySmall)
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedButton(onClick = { vm.parse() }) { Text("Tentar novamente") }
+                OutlinedButton(onClick = { vm.parse(startDownload = true) }) { Text("Tentar novamente") }
                 TextButton(onClick = { vm.openInBrowser() }) { Text("Abrir no navegador") }
             }
         }
@@ -828,6 +851,12 @@ private fun PreviewScreen(state: UiState, vm: MainViewModel) {
     val images = result.items.filter { it.kind == MediaKind.IMAGE }
     val multiImage = images.size > 1
     val media = if (multiImage) result.items.filter { it.kind != MediaKind.IMAGE } else result.items
+    val shareable = state.history
+        .filter { it.sourceUrl == result.sourceUrl && it.canShare }
+        .let { done ->
+            done.firstOrNull { it.kind == MediaKind.VIDEO.name } ?: done.firstOrNull()
+        }
+    val batchItems = DownloadRules.pendingBatchImages(result.sourceUrl, result.items, state.history)
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(20.dp),
@@ -836,7 +865,7 @@ private fun PreviewScreen(state: UiState, vm: MainViewModel) {
         item { CoverCard(result) }
         item { TitleBlock(result) }
         if (result.items.isNotEmpty()) {
-            item { QuickActions(result, vm) }
+            item { QuickActions(result, shareable, batchItems, vm) }
         }
         if (result.items.isEmpty()) {
             item { NoteCard(result.note ?: "Não foi possível liberar o download desta publicação.") }
@@ -859,7 +888,16 @@ private fun PreviewScreen(state: UiState, vm: MainViewModel) {
                 )
             }
             items(media) { item ->
-                MediaRow(item) { vm.download(item) }
+                val record = state.history.firstOrNull {
+                    it.matches(result.sourceUrl, item.kind.name, item.quality)
+                }
+                MediaRow(
+                    item = item,
+                    record = record,
+                    onDownload = { vm.download(item) },
+                    onOpen = record?.takeIf { it.canShare }?.let { rec -> { vm.open(rec) } },
+                    onShare = record?.takeIf { it.canShare }?.let { rec -> { vm.share(rec) } }
+                )
             }
             if (multiImage) {
                 item { ImageSelector(images, vm) }
@@ -895,7 +933,12 @@ private fun PreviewScreen(state: UiState, vm: MainViewModel) {
 }
 
 @Composable
-private fun QuickActions(result: ParseResult, vm: MainViewModel) {
+private fun QuickActions(
+    result: ParseResult,
+    shareable: DownloadRecord?,
+    batchItems: List<MediaItem>,
+    vm: MainViewModel
+) {
     val hasVideo = result.items.any { it.kind == MediaKind.VIDEO }
     val hasAudio = result.items.any { it.kind == MediaKind.AUDIO }
     Row(
@@ -908,8 +951,18 @@ private fun QuickActions(result: ParseResult, vm: MainViewModel) {
         QuickAction(Icons.Filled.MusicNote, "Áudio", hasAudio, Modifier.weight(1f)) {
             vm.downloadFirst(MediaKind.AUDIO)
         }
-        QuickAction(Icons.Filled.Download, "Lote", result.items.size > 1, Modifier.weight(1f)) {
-            vm.downloadAll()
+        QuickAction(
+            Icons.Filled.Share,
+            "Compartilhar",
+            shareable != null,
+            Modifier.weight(1f)
+        ) {
+            shareable?.let(vm::share)
+        }
+        if (batchItems.isNotEmpty()) {
+            QuickAction(Icons.Filled.Download, "Lote", true, Modifier.weight(1f)) {
+                vm.downloadItems(batchItems)
+            }
         }
     }
 }
@@ -1166,8 +1219,25 @@ private fun ImageSelector(images: List<MediaItem>, vm: MainViewModel) {
 }
 
 @Composable
-private fun MediaRow(item: MediaItem, onDownload: () -> Unit) {
+private fun MediaRow(
+    item: MediaItem,
+    record: DownloadRecord? = null,
+    onDownload: () -> Unit,
+    onOpen: (() -> Unit)? = null,
+    onShare: (() -> Unit)? = null
+) {
+    val shareAction = if (record?.canShare == true) onShare else null
+    val isRunning = record?.isRunning == true
     Card(
+        modifier = Modifier
+            .fillMaxWidth()
+            .then(
+                if (shareAction != null && onOpen != null) {
+                    Modifier.clickable(onClick = onOpen)
+                } else {
+                    Modifier
+                }
+            ),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
         shape = RoundedCornerShape(18.dp)
     ) {
@@ -1208,13 +1278,38 @@ private fun MediaRow(item: MediaItem, onDownload: () -> Unit) {
                 )
             }
             Spacer(Modifier.width(8.dp))
-            FilledTonalButton(
-                onClick = onDownload,
-                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
-            ) {
-                Icon(Icons.Filled.Download, null, modifier = Modifier.size(16.dp))
-                Spacer(Modifier.width(5.dp))
-                Text("Baixar", fontSize = 12.sp)
+            if (shareAction != null) {
+                FilledTonalButton(
+                    onClick = shareAction,
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
+                ) {
+                    Icon(Icons.Filled.Share, null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(5.dp))
+                    Text("Compartilhar", fontSize = 12.sp)
+                }
+            } else if (isRunning) {
+                FilledTonalButton(
+                    onClick = {},
+                    enabled = false,
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
+                ) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(14.dp),
+                        strokeWidth = 2.dp
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    val pct = ((record?.progress ?: 0f) * 100).toInt()
+                    Text(if (pct > 0) "$pct%" else "Baixando", fontSize = 12.sp)
+                }
+            } else {
+                FilledTonalButton(
+                    onClick = onDownload,
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
+                ) {
+                    Icon(Icons.Filled.Download, null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(5.dp))
+                    Text("Baixar", fontSize = 12.sp)
+                }
             }
         }
     }
@@ -1222,6 +1317,7 @@ private fun MediaRow(item: MediaItem, onDownload: () -> Unit) {
 
 @Composable
 private fun RecentRow(record: DownloadRecord, vm: MainViewModel) {
+    val shareLabel = I18n.translate(LocalLang.current, "Compartilhar")
     Card(
         modifier = Modifier
             .fillMaxWidth()
@@ -1249,6 +1345,14 @@ private fun RecentRow(record: DownloadRecord, vm: MainViewModel) {
             }
             if (record.isRunning) {
                 CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+            } else if (record.canShare) {
+                IconButton(onClick = { vm.share(record) }) {
+                    Icon(
+                        Icons.Filled.Share,
+                        contentDescription = shareLabel,
+                        tint = MaterialTheme.colorScheme.primary
+                    )
+                }
             }
         }
     }
@@ -1411,8 +1515,13 @@ private fun HistoryCard(record: DownloadRecord, vm: MainViewModel) {
                     IconButton(onClick = { vm.open(record) }) {
                         Icon(Icons.Filled.OpenInNew, "Abrir")
                     }
-                    IconButton(onClick = { vm.share(record) }) {
-                        Icon(Icons.Filled.Share, "Compartilhar")
+                    if (record.canShare) {
+                        IconButton(onClick = { vm.share(record) }) {
+                            Icon(
+                                Icons.Filled.Share,
+                                I18n.translate(LocalLang.current, "Compartilhar")
+                            )
+                        }
                     }
                     if (record.kind == MediaKind.IMAGE.name) {
                         IconButton(onClick = { confirmWallpaper = true }) {
@@ -2150,4 +2259,220 @@ private fun formatDuration(ms: Long?): String? {
     if (ms == null || ms <= 0) return null
     val totalSeconds = ms / 1000
     return "%d:%02d".format(totalSeconds / 60, totalSeconds % 60)
+}
+
+@Composable
+private fun AudioPlayerDialog(
+    record: DownloadRecord,
+    onDismiss: () -> Unit,
+    onShare: (() -> Unit)?,
+    onOpenExternal: () -> Unit
+) {
+    val context = LocalContext.current
+    val closeLabel = I18n.translate(LocalLang.current, "Fechar")
+    var player by remember(record.id, record.localUri) { mutableStateOf<MediaPlayer?>(null) }
+    var prepared by remember(record.id, record.localUri) { mutableStateOf(false) }
+    var isPlaying by remember(record.id, record.localUri) { mutableStateOf(false) }
+    var failed by remember(record.id, record.localUri) { mutableStateOf(false) }
+    var durationMs by remember(record.id, record.localUri) { mutableStateOf(0L) }
+    var positionMs by remember(record.id, record.localUri) { mutableStateOf(0L) }
+    var dragging by remember(record.id, record.localUri) { mutableStateOf(false) }
+
+    DisposableEffect(record.id, record.localUri) {
+        val uri = record.localUri?.let(Uri::parse)
+        if (uri == null) {
+            failed = true
+            return@DisposableEffect onDispose {}
+        }
+        val mp = MediaPlayer()
+        val created = runCatching {
+            mp.setAudioAttributes(
+                AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_MEDIA)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+                    .build()
+            )
+            mp.setDataSource(context, uri)
+            mp.setOnPreparedListener { ready ->
+                durationMs = ready.duration.toLong().coerceAtLeast(0L)
+                prepared = true
+                runCatching {
+                    ready.start()
+                    isPlaying = true
+                }
+            }
+            mp.setOnCompletionListener {
+                isPlaying = false
+                positionMs = 0L
+            }
+            mp.setOnErrorListener { _, _, _ ->
+                isPlaying = false
+                failed = true
+                true
+            }
+            mp.prepareAsync()
+            mp
+        }.getOrNull()
+        if (created == null) {
+            runCatching { mp.release() }
+            failed = true
+        } else {
+            player = created
+        }
+        onDispose {
+            player = null
+            runCatching { if (mp.isPlaying) mp.stop() }
+            runCatching { mp.release() }
+        }
+    }
+
+    LaunchedEffect(player, isPlaying, dragging) {
+        val active = player ?: return@LaunchedEffect
+        while (isPlaying && !dragging) {
+            positionMs = runCatching { active.currentPosition.toLong() }.getOrDefault(positionMs)
+            delay(200)
+        }
+    }
+
+    Dialog(onDismissRequest = onDismiss) {
+        Card(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(24.dp),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+        ) {
+            Column(
+                modifier = Modifier.padding(18.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Box(
+                        Modifier
+                            .size(40.dp)
+                            .clip(CircleShape)
+                            .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            Icons.Filled.MusicNote,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary
+                        )
+                    }
+                    Spacer(Modifier.width(12.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            record.title,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            record.platform,
+                            fontSize = 11.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    IconButton(onClick = onDismiss) {
+                        Icon(Icons.Filled.Close, contentDescription = closeLabel)
+                    }
+                }
+
+                if (failed) {
+                    Text(
+                        "Nenhum app para abrir este arquivo",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error
+                    )
+                    OutlinedButton(
+                        onClick = onOpenExternal,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Icon(Icons.Filled.OpenInNew, null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Abrir")
+                    }
+                } else if (!prepared) {
+                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                } else {
+                    val maxValue = durationMs.coerceAtLeast(1L).toFloat()
+                    Slider(
+                        value = positionMs.toFloat().coerceIn(0f, maxValue),
+                        onValueChange = { value ->
+                            dragging = true
+                            positionMs = value.toLong()
+                        },
+                        onValueChangeFinished = {
+                            runCatching { player?.seekTo(positionMs.toInt()) }
+                            dragging = false
+                        },
+                        valueRange = 0f..maxValue,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            formatDuration(positionMs) ?: "0:00",
+                            fontSize = 11.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Text(
+                            formatDuration(durationMs) ?: "0:00",
+                            fontSize = 11.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.Center
+                    ) {
+                        Button(
+                            onClick = {
+                                val active = player ?: return@Button
+                                runCatching {
+                                    if (active.isPlaying) {
+                                        active.pause()
+                                        isPlaying = false
+                                    } else {
+                                        active.start()
+                                        isPlaying = true
+                                    }
+                                }
+                            },
+                            shape = CircleShape,
+                            contentPadding = PaddingValues(horizontal = 24.dp, vertical = 12.dp)
+                        ) {
+                            Icon(
+                                if (isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
+                                contentDescription = null,
+                                modifier = Modifier.size(24.dp)
+                            )
+                        }
+                    }
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.End,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    if (onShare != null) {
+                        TextButton(onClick = onShare) {
+                            Icon(Icons.Filled.Share, null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Compartilhar")
+                        }
+                        Spacer(Modifier.weight(1f))
+                    }
+                    TextButton(onClick = onDismiss) {
+                        Text("Fechar")
+                    }
+                }
+            }
+        }
+    }
 }

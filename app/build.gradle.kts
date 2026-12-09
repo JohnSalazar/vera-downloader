@@ -6,15 +6,15 @@ plugins {
 
 android {
     namespace = "com.vera.downloader"
-    compileSdk = 35
+    compileSdk = 36
     buildToolsVersion = "36.0.0"
 
     defaultConfig {
         applicationId = "com.vera.downloader"
         minSdk = 26
-        targetSdk = 35
-        versionCode = 3
-        versionName = "1.0.1"
+        targetSdk = 36
+        versionCode = 4
+        versionName = "1.0.2"
     }
 
     buildTypes {

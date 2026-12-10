@@ -22,6 +22,7 @@ import com.vera.downloader.data.SettingsState
 import com.vera.downloader.download.Downloads
 import com.vera.downloader.overlay.TikTokOverlayService
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -56,6 +57,7 @@ data class UiState(
 class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _state = MutableStateFlow(UiState())
     val state: StateFlow<UiState> = _state.asStateFlow()
+    private var parseJob: Job? = null
 
     init {
         viewModelScope.launch {
@@ -101,7 +103,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             return
         }
         _state.update { it.copy(loading = true, error = null) }
-        viewModelScope.launch {
+        parseJob?.cancel()
+        parseJob = viewModelScope.launch {
             try {
                 val result = Graph.parsers.parse(value)
                 _state.update { it.copy(loading = false, result = result, screen = Screen.Preview) }
@@ -134,7 +137,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private fun batchDownload(urls: List<String>) {
         _state.update { it.copy(loading = true, error = null) }
-        viewModelScope.launch {
+        parseJob?.cancel()
+        parseJob = viewModelScope.launch {
             for (url in urls) {
                 try {
                     val result = Graph.parsers.parse(url)
@@ -293,11 +297,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             val app = getApplication<Application>()
             if (record.isRunning) Downloads.cancel(app, record.id)
-            val uri = record.localUri?.let { Uri.parse(it) }
-            if (uri != null && !record.isImported) {
-                runCatching { app.contentResolver.delete(uri, null, null) }
+            withContext(Dispatchers.IO) {
+                val uri = record.localUri?.let { Uri.parse(it) }
+                if (uri != null && !record.isImported) {
+                    runCatching { app.contentResolver.delete(uri, null, null) }
+                }
+                Graph.history.delete(record.id)
             }
-            Graph.history.delete(record.id)
             _state.update {
                 it.copy(
                     toast = "Download removido",
@@ -310,12 +316,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun clearFinished() {
         viewModelScope.launch {
             val app = getApplication<Application>()
-            Graph.history.state.value.filter { it.isDone || it.status == "ERROR" }.forEach { record ->
-                if (!record.isImported) {
-                    record.localUri?.let { runCatching { app.contentResolver.delete(Uri.parse(it), null, null) } }
+            val finished = Graph.history.state.value.filter { it.isDone || it.status == "ERROR" }
+            withContext(Dispatchers.IO) {
+                finished.forEach { record ->
+                    if (!record.isImported) {
+                        record.localUri?.let {
+                            runCatching { app.contentResolver.delete(Uri.parse(it), null, null) }
+                        }
+                    }
                 }
+                Graph.history.clearFinished()
             }
-            Graph.history.clearFinished()
             _state.update { it.copy(playingAudio = null) }
         }
     }

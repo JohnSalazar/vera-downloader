@@ -16,6 +16,7 @@ import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.lifecycle.lifecycleScope
 import com.vera.downloader.core.LinkDetector
+import com.vera.downloader.core.Platform
 import com.vera.downloader.i18n.I18n
 import kotlinx.coroutines.launch
 
@@ -25,6 +26,8 @@ import kotlinx.coroutines.launch
  */
 class OverlayDownloadActivity : ComponentActivity() {
     private lateinit var edit: EditText
+    private lateinit var downloadButton: Button
+    private var busy = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -98,10 +101,11 @@ class OverlayDownloadActivity : ComponentActivity() {
             LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
         )
         card.addView(actions)
+        downloadButton = actionButton("Baixar", Color.parseColor("#FE2B54"), Color.WHITE) {
+            download()
+        }
         card.addView(
-            actionButton("Baixar", Color.parseColor("#FE2B54"), Color.WHITE) {
-                download()
-            },
+            downloadButton,
             LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
@@ -147,21 +151,29 @@ class OverlayDownloadActivity : ComponentActivity() {
 
     private fun clipboardTikTokUrl(): String? = readClipboard()?.let { raw ->
         LinkDetector.extractAll(raw).firstOrNull {
-            it.contains("tiktok.com", ignoreCase = true)
+            LinkDetector.platformOf(it) == Platform.TIKTOK
         }
     }
 
     private fun download() {
+        if (busy) return
         val text = edit.text.toString()
         if (text.isBlank()) {
             pasteFromClipboard()
             return
         }
+        busy = true
+        downloadButton.isEnabled = false
         lifecycleScope.launch {
-            val result = OverlayDownloader.enqueue(this@OverlayDownloadActivity, text)
-            val message = result.getOrElse { it.message ?: "Falha ao baixar" }
-            toast(message)
-            if (result.isSuccess) finish()
+            try {
+                val result = OverlayDownloader.enqueue(this@OverlayDownloadActivity, text)
+                val message = result.getOrElse { it.message ?: "Falha ao baixar" }
+                toast(message)
+                if (result.isSuccess) finish()
+            } finally {
+                busy = false
+                downloadButton.isEnabled = true
+            }
         }
     }
 

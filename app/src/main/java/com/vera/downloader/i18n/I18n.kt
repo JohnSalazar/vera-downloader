@@ -47,35 +47,65 @@ object I18n {
     )
 
     @Volatile
-    private var dictionaries: Map<String, Map<String, String>> = emptyMap()
+    private var appContext: Context? = null
 
-    @Volatile
-    private var loaded = false
+    private val dictionaries = java.util.concurrent.ConcurrentHashMap<String, Map<String, String>>()
+
+    private val rtlLanguages = setOf("ar", "he", "fa", "ur")
+    private val batchDoneRegex = Regex("^(\\d+) adicionados à fila, (\\d+) falharam$")
+    private val dynamicIntPatterns = listOf(
+        Triple(Regex("^(\\d+) downloads$"), "__downloads", "%d downloads"),
+        Triple(Regex("^(\\d+) downloads adicionados$"), "__added", "%d downloads adicionados"),
+        Triple(Regex("^(\\d+) tentativas adicionadas à fila$"), "__attempts", "%d tentativas adicionadas à fila")
+    )
+    private val dynamicStringPatterns = listOf(
+        Triple(Regex("^Vídeo (.+)$"), "__video", "Vídeo %s"),
+        Triple(Regex("^Abrir no (.+)$"), "__open_in", "Abrir no %s"),
+        Triple(Regex("^via (.+)$"), "__via", "via %s"),
+        Triple(Regex("^Versão (.+)$"), "__version", "Versão %s"),
+        Triple(Regex("^V(.+) \\(debug\\)$"), "__debug_version", "V%s (debug)"),
+        Triple(Regex("^Este vídeo não tem (.+)$"), "__no_media", "Este vídeo não tem %s"),
+        Triple(Regex("^Atualização (.+)$"), "__update_title", "Atualização %s"),
+        Triple(
+            Regex("^Você já está na versão mais recente \\((.+)\\)\\.$"),
+            "__latest",
+            "Você já está na versão mais recente (%s)."
+        )
+    )
+    private val inlineMarkers = listOf("sem marca d'água", "com áudio", "somente áudio")
 
     fun load(context: Context) {
-        if (loaded) return
-        synchronized(this) {
-            if (loaded) return
-            val map = mutableMapOf<String, Map<String, String>>()
-            for (language in LANGUAGES) {
-                if (language.code == SYSTEM) continue
-                val json = runCatching {
-                    context.assets.open("i18n/${language.code}.json")
-                        .bufferedReader(Charsets.UTF_8)
-                        .use { it.readText() }
-                }.getOrNull() ?: continue
-                val obj = runCatching { JSONObject(json) }.getOrNull() ?: continue
-                val values = mutableMapOf<String, String>()
-                val keys = obj.keys()
-                while (keys.hasNext()) {
-                    val key = keys.next()
-                    values[key] = obj.optString(key)
-                }
-                map[language.code] = values
-            }
-            dictionaries = map
-            loaded = true
+        if (appContext == null) {
+            appContext = context.applicationContext ?: context
         }
+    }
+
+    private fun dictionaryFor(lang: String): Map<String, String>? {
+        dictionaries[lang]?.let { return it }
+        if (lang == SYSTEM) return null
+        val ctx = appContext ?: return null
+        val loaded = loadDictionary(ctx, lang)
+        if (loaded != null) {
+            dictionaries.putIfAbsent(lang, loaded)
+            return dictionaries[lang]
+        }
+        return null
+    }
+
+    private fun loadDictionary(context: Context, lang: String): Map<String, String>? {
+        val json = runCatching {
+            context.assets.open("i18n/$lang.json")
+                .bufferedReader(Charsets.UTF_8)
+                .use { it.readText() }
+        }.getOrNull() ?: return null
+        val obj = runCatching { JSONObject(json) }.getOrNull() ?: return null
+        val values = HashMap<String, String>(obj.length())
+        val keys = obj.keys()
+        while (keys.hasNext()) {
+            val key = keys.next()
+            values[key] = obj.optString(key)
+        }
+        return values
     }
 
     fun resolve(setting: String): String {
@@ -96,42 +126,40 @@ object I18n {
         }
     }
 
-    fun isRtl(code: String): Boolean = code in setOf("ar", "he", "fa", "ur")
+    fun isRtl(code: String): Boolean = code in rtlLanguages
 
     fun languageLabel(code: String): String =
         LANGUAGES.firstOrNull { it.code == code }?.label ?: code
 
     fun translate(lang: String, text: String): String {
         if (text.isBlank()) return text
-        val dictionary = dictionaries[lang] ?: return text
+        val dictionary = dictionaryFor(lang) ?: return text
+        return translateWithDictionary(dictionary, text)
+    }
 
+    internal fun translateWithDictionary(dictionary: Map<String, String>, text: String): String {
+        if (text.isBlank()) return text
         dictionary[text]?.let { return it }
 
-        Regex("^(\\d+) adicionados à fila, (\\d+) falharam$").find(text)?.let { match ->
-            val template = dictionary["__batch_done"] ?: "%d adicionados à fila, %d falharam"
-            return runCatching {
-                String.format(template, match.groupValues[1], match.groupValues[2])
-            }.getOrDefault(text)
+        batchDoneRegex.find(text)?.let { match ->
+            val ok = match.groupValues[1].toIntOrNull()
+            val fail = match.groupValues[2].toIntOrNull()
+            if (ok != null && fail != null) {
+                val template = dictionary["__batch_done"] ?: "%d adicionados à fila, %d falharam"
+                return runCatching { String.format(template, ok, fail) }.getOrDefault(text)
+            }
         }
 
-        val dynamic = listOf(
-            Triple(Regex("^(\\d+) downloads$"), "__downloads", "%d downloads"),
-            Triple(Regex("^Vídeo (.+)$"), "__video", "Vídeo %s"),
-            Triple(Regex("^Abrir no (.+)$"), "__open_in", "Abrir no %s"),
-            Triple(Regex("^via (.+)$"), "__via", "via %s"),
-            Triple(Regex("^Versão (.+)$"), "__version", "Versão %s"),
-            Triple(Regex("^V(.+) \\(debug\\)$"), "__debug_version", "V%s (debug)"),
-            Triple(Regex("^(\\d+) downloads adicionados$"), "__added", "%d downloads adicionados"),
-            Triple(Regex("^(\\d+) tentativas adicionadas à fila$"), "__attempts", "%d tentativas adicionadas à fila"),
-            Triple(Regex("^Este vídeo não tem (.+)$"), "__no_media", "Este vídeo não tem %s"),
-            Triple(Regex("^Atualização (.+)$"), "__update_title", "Atualização %s"),
-            Triple(
-                Regex("^Você já está na versão mais recente \\((.+)\\)\\.$"),
-                "__latest",
-                "Você já está na versão mais recente (%s)."
-            )
-        )
-        for ((regex, key, fallback) in dynamic) {
+        for ((regex, key, fallback) in dynamicIntPatterns) {
+            val match = regex.find(text)
+            if (match != null) {
+                val count = match.groupValues[1].toIntOrNull() ?: continue
+                val template = dictionary[key] ?: fallback
+                return runCatching { String.format(template, count) }.getOrDefault(text)
+            }
+        }
+
+        for ((regex, key, fallback) in dynamicStringPatterns) {
             val match = regex.find(text)
             if (match != null) {
                 val template = dictionary[key] ?: fallback
@@ -147,7 +175,7 @@ object I18n {
         }
 
         var result = text
-        listOf("sem marca d'água", "com áudio", "somente áudio").forEach { marker ->
+        inlineMarkers.forEach { marker ->
             dictionary[marker]?.let { translated ->
                 result = result.replace(marker, translated)
             }
@@ -157,7 +185,9 @@ object I18n {
 
     fun t(context: Context, text: String): String {
         load(context)
-        val setting = com.vera.downloader.data.Settings(context).state.value.language
+        val setting = context
+            .getSharedPreferences("vera_settings", Context.MODE_PRIVATE)
+            .getString("language", SYSTEM) ?: SYSTEM
         return translate(resolve(setting), text)
     }
 

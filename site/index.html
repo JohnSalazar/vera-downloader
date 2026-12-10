@@ -2,7 +2,7 @@
 <html lang="pt-BR">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <meta name="color-scheme" content="light dark">
   <title>Vera Downloader — SoluxMart</title>
   <meta name="description" content="Página oficial, Política de Privacidade e Suporte do aplicativo Android Vera Downloader.">
@@ -11,14 +11,17 @@
 <body>
   <div class="wrap">
     <header class="topbar">
-      <a class="brand" href="/">Vera <span>Downloader</span></a>
-      <nav aria-label="Navegação principal">
-        <a href="/privacy-policy">Política de Privacidade</a>
-        <a href="/support">Suporte e Exclusão</a>
+      <a class="skip-link visually-hidden" href="#main">Pular para o conteúdo principal</a>
+      <a class="brand" href="/" aria-current="page">Vera <span>Downloader</span></a>
+      <nav aria-label="Principal">
+        <ul class="nav-list">
+          <li><a href="/privacy-policy">Política de Privacidade</a></li>
+          <li><a href="/support">Suporte e Exclusão de Dados</a></li>
+        </ul>
       </nav>
     </header>
 
-    <main>
+    <main id="main" tabindex="-1">
       <section class="card">
         <h1>Vera Downloader</h1>
         <p>Aplicativo Android independente desenvolvido por <strong>Joao Salazar (SoluxMart)</strong> para analisar links públicos de mídia e salvar vídeos, imagens e áudios diretamente no armazenamento local do dispositivo.</p>

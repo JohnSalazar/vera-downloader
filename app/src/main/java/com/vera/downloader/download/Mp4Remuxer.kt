@@ -22,12 +22,16 @@ object Mp4Remuxer {
         var success = false
         try {
             var audioSource = audio
-            val probe = MediaExtractor().apply { setDataSource(audio.absolutePath) }
-            val probeTrack = findTrack(probe, "audio/")
-            val probeMime = if (probeTrack >= 0) {
-                probe.getTrackFormat(probeTrack).getString(MediaFormat.KEY_MIME)
-            } else null
-            probe.release()
+            val probe = MediaExtractor()
+            val probeMime = try {
+                probe.setDataSource(audio.absolutePath)
+                val probeTrack = findTrack(probe, "audio/")
+                if (probeTrack >= 0) {
+                    probe.getTrackFormat(probeTrack).getString(MediaFormat.KEY_MIME)
+                } else null
+            } finally {
+                runCatching { probe.release() }
+            }
             if (probeMime != null && probeMime != MediaFormat.MIMETYPE_AUDIO_AAC) {
                 val aac = File(audio.parentFile, "vera_aac_${System.nanoTime()}.m4a")
                 if (AudioTranscoder.toAac(audio, aac)) {
@@ -153,32 +157,5 @@ object Mp4Remuxer {
         info.flags = sampleBufferFlags(extractor.sampleFlags)
         muxer.writeSampleData(outputTrack, buffer, info)
         return extractor.advance()
-    }
-
-    private fun copyTrack(
-        extractor: MediaExtractor,
-        track: Int,
-        muxer: MediaMuxer,
-        outputTrack: Int
-    ) {
-        extractor.selectTrack(track)
-        val format = extractor.getTrackFormat(track)
-        val hinted = if (format.containsKey(MediaFormat.KEY_MAX_INPUT_SIZE)) {
-            format.getInteger(MediaFormat.KEY_MAX_INPUT_SIZE)
-        } else 0
-        val bufferSize = if (hinted > 0) hinted else 1 shl 20
-        val buffer = ByteBuffer.allocateDirect(bufferSize)
-        val info = MediaCodec.BufferInfo()
-        while (true) {
-            val size = extractor.readSampleData(buffer, 0)
-            if (size < 0) break
-            info.offset = 0
-            info.size = size
-            info.presentationTimeUs = extractor.sampleTime
-            info.flags = sampleBufferFlags(extractor.sampleFlags)
-            muxer.writeSampleData(outputTrack, buffer, info)
-            if (!extractor.advance()) break
-        }
-        extractor.unselectTrack(track)
     }
 }

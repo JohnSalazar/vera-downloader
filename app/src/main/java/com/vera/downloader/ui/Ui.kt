@@ -2285,6 +2285,7 @@ private fun AudioPlayerDialog(
             return@DisposableEffect onDispose {}
         }
         val mp = MediaPlayer()
+        var disposed = false
         val created = runCatching {
             mp.setAudioAttributes(
                 AudioAttributes.Builder()
@@ -2294,6 +2295,7 @@ private fun AudioPlayerDialog(
             )
             mp.setDataSource(context, uri)
             mp.setOnPreparedListener { ready ->
+                if (disposed) return@setOnPreparedListener
                 durationMs = ready.duration.toLong().coerceAtLeast(0L)
                 prepared = true
                 runCatching {
@@ -2302,10 +2304,12 @@ private fun AudioPlayerDialog(
                 }
             }
             mp.setOnCompletionListener {
+                if (disposed) return@setOnCompletionListener
                 isPlaying = false
                 positionMs = 0L
             }
             mp.setOnErrorListener { _, _, _ ->
+                if (disposed) return@setOnErrorListener true
                 isPlaying = false
                 failed = true
                 true
@@ -2320,6 +2324,7 @@ private fun AudioPlayerDialog(
             player = created
         }
         onDispose {
+            disposed = true
             player = null
             runCatching { if (mp.isPlaying) mp.stop() }
             runCatching { mp.release() }

@@ -142,15 +142,16 @@ class DownloadWorker(
         }.getOrDefault(emptyList())
 
         setForeground(foreground(0, totalHint, title))
+        val videoFile = File(applicationContext.cacheDir, "vera_${id}_v.tmp")
+        val tempFiles = mutableListOf(videoFile)
         return try {
-            val videoFile = File(applicationContext.cacheDir, "vera_${id}_v.tmp")
             var downloaded = 0L
             val finalFile: File
             if (extractAudio) {
                 downloadTo(id, url, headers, videoFile, totalHint, title, 0L) { value ->
                     downloaded = value
                 }
-                val audioFile = File(applicationContext.cacheDir, "vera_${id}_audio.m4a")
+                val audioFile = File(applicationContext.cacheDir, "vera_${id}_audio.m4a").also { tempFiles += it }
                 if (!AudioExtractor.extract(videoFile, audioFile) &&
                     !AudioTranscoder.toAac(videoFile, audioFile)
                 ) {
@@ -158,11 +159,11 @@ class DownloadWorker(
                 }
                 finalFile = audioFile
             } else if (slideshowImages.isNotEmpty()) {
-                val audioFile = File(applicationContext.cacheDir, "vera_${id}_a.tmp")
+                val audioFile = File(applicationContext.cacheDir, "vera_${id}_a.tmp").also { tempFiles += it }
                 if (url.isNotBlank()) {
                     downloadTo(id, url, headers, audioFile, 0L, title, 0L, {})
                 }
-                val output = File(applicationContext.cacheDir, "vera_${id}_slideshow.mp4")
+                val output = File(applicationContext.cacheDir, "vera_${id}_slideshow.mp4").also { tempFiles += it }
                 val built = SlideshowBuilder.build(
                     applicationContext,
                     slideshowImages,
@@ -173,7 +174,6 @@ class DownloadWorker(
                 ) { progress ->
                     report(id, (progress * 1000).toLong(), 1000L, title)
                 }
-                audioFile.delete()
                 if (built == null || !built.exists() || built.length() == 0L) {
                     throw IOException("Falha ao gerar o vídeo do slideshow")
                 }
@@ -184,23 +184,19 @@ class DownloadWorker(
                 }
                 var result = videoFile
                 if (audioUrl != null) {
-                    val audioFile = File(applicationContext.cacheDir, "vera_${id}_a.tmp")
+                    val audioFile = File(applicationContext.cacheDir, "vera_${id}_a.tmp").also { tempFiles += it }
                     val base = downloaded
                     downloadTo(id, audioUrl, headers, audioFile, totalHint, title, base) { value ->
                         downloaded = base + value
                     }
-                    val muxed = File(applicationContext.cacheDir, "vera_${id}_mux.mp4")
+                    val muxed = File(applicationContext.cacheDir, "vera_${id}_mux.mp4").also { tempFiles += it }
                     result = if (Mp4Remuxer.remux(videoFile, audioFile, muxed)) muxed else videoFile
-                    audioFile.delete()
-                    if (result == videoFile) muxed.delete()
                 }
                 finalFile = result
             }
             val uri = saveToGallery(finalFile, fileName, mime, kind)
             Graph.history.done(id, uri.toString())
             notifyDone(id, title, uri, mime, kind)
-            videoFile.delete()
-            finalFile.delete()
             Result.success()
         } catch (throwable: Throwable) {
             val raw = throwable.message ?: "Falha no download"
@@ -217,6 +213,8 @@ class DownloadWorker(
             Graph.history.error(id, message)
             notifyError(id, title, message)
             Result.success()
+        } finally {
+            tempFiles.forEach { file -> runCatching { file.delete() } }
         }
     }
 
@@ -244,6 +242,9 @@ class DownloadWorker(
                     id, url, headers, destination, totalHint, title, baseBytes, onBytes
                 )
             } catch (error: IOException) {
+                if (isStopped || error.message?.contains("Cancelado", ignoreCase = true) == true) {
+                    throw error
+                }
                 lastError = error
                 if (error.message?.contains("403") == true ||
                     error.message?.contains("timeout", ignoreCase = true) == true ||
@@ -278,6 +279,8 @@ class DownloadWorker(
         Graph.http.okHttp.newCall(request).execute().use { response ->
             if (!response.isSuccessful) throw IOException("HTTP ${response.code}")
             val body = response.body ?: throw IOException("Resposta vazia")
+            val contentLength = body.contentLength()
+            val effectiveTotal = if (totalHint > 0L) totalHint else if (contentLength > 0L) baseBytes + contentLength else 0L
             var written = 0L
             var lastUpdate = 0L
             body.byteStream().use { input ->
@@ -293,13 +296,13 @@ class DownloadWorker(
                         if (now - lastUpdate > 400) {
                             lastUpdate = now
                             onBytes(written)
-                            report(id, baseBytes + written, totalHint, title)
+                            report(id, baseBytes + written, effectiveTotal, title)
                         }
                     }
                 }
             }
             onBytes(written)
-            report(id, baseBytes + written, totalHint, title)
+            report(id, baseBytes + written, effectiveTotal, title)
             destination
         }
     }
@@ -482,6 +485,7 @@ class DownloadWorker(
             .setProgress(100, progress, total <= 0)
             .setOngoing(false)
             .setOnlyAlertOnce(true)
+            .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
             .setPriority(NotificationCompat.PRIORITY_LOW)
         if (id > 0) {
             builder

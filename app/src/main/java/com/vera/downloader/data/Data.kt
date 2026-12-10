@@ -92,7 +92,7 @@ object DownloadRules {
     }
 }
 
-class HistoryDb(context: Context) : SQLiteOpenHelper(context, "vera.db", null, 1) {
+class HistoryDb(context: Context) : SQLiteOpenHelper(context, "vera.db", null, 2) {
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL(
             """
@@ -116,9 +116,19 @@ class HistoryDb(context: Context) : SQLiteOpenHelper(context, "vera.db", null, 1
             )
             """.trimIndent()
         )
+        createIndexes(db)
     }
 
-    override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) = Unit
+    override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
+        if (oldVersion < 2) {
+            createIndexes(db)
+        }
+    }
+
+    private fun createIndexes(db: SQLiteDatabase) {
+        db.execSQL("CREATE INDEX IF NOT EXISTS idx_downloads_created_at ON downloads(created_at DESC)")
+        db.execSQL("CREATE INDEX IF NOT EXISTS idx_downloads_lookup ON downloads(source_url, kind, quality)")
+    }
 
     fun insert(
         sourceUrl: String,
@@ -154,26 +164,43 @@ class HistoryDb(context: Context) : SQLiteOpenHelper(context, "vera.db", null, 1
         val result = mutableListOf<DownloadRecord>()
         readableDatabase.query("downloads", null, null, null, null, null, "created_at DESC")
             .use { cursor ->
-                while (cursor.moveToNext()) {
+                if (!cursor.moveToFirst()) return result
+                val iId = cursor.getColumnIndexOrThrow("id")
+                val iSourceUrl = cursor.getColumnIndexOrThrow("source_url")
+                val iPlatform = cursor.getColumnIndexOrThrow("platform")
+                val iTitle = cursor.getColumnIndexOrThrow("title")
+                val iAuthor = cursor.getColumnIndexOrThrow("author")
+                val iThumb = cursor.getColumnIndexOrThrow("thumb")
+                val iKind = cursor.getColumnIndexOrThrow("kind")
+                val iQuality = cursor.getColumnIndexOrThrow("quality")
+                val iMime = cursor.getColumnIndexOrThrow("mime")
+                val iFileName = cursor.getColumnIndexOrThrow("file_name")
+                val iLocalUri = cursor.getColumnIndexOrThrow("local_uri")
+                val iStatus = cursor.getColumnIndexOrThrow("status")
+                val iBytes = cursor.getColumnIndexOrThrow("bytes")
+                val iTotal = cursor.getColumnIndexOrThrow("total")
+                val iError = cursor.getColumnIndexOrThrow("error")
+                val iCreatedAt = cursor.getColumnIndexOrThrow("created_at")
+                do {
                     result += DownloadRecord(
-                        id = cursor.getLong(cursor.getColumnIndexOrThrow("id")),
-                        sourceUrl = cursor.getString(cursor.getColumnIndexOrThrow("source_url")),
-                        platform = cursor.getString(cursor.getColumnIndexOrThrow("platform")),
-                        title = cursor.getString(cursor.getColumnIndexOrThrow("title")),
-                        author = cursor.getString(cursor.getColumnIndexOrThrow("author")),
-                        thumb = cursor.getString(cursor.getColumnIndexOrThrow("thumb")),
-                        kind = cursor.getString(cursor.getColumnIndexOrThrow("kind")),
-                        quality = cursor.getString(cursor.getColumnIndexOrThrow("quality")),
-                        mime = cursor.getString(cursor.getColumnIndexOrThrow("mime")),
-                        fileName = cursor.getString(cursor.getColumnIndexOrThrow("file_name")),
-                        localUri = cursor.getString(cursor.getColumnIndexOrThrow("local_uri")),
-                        status = cursor.getString(cursor.getColumnIndexOrThrow("status")),
-                        bytes = cursor.getLong(cursor.getColumnIndexOrThrow("bytes")),
-                        total = cursor.getLong(cursor.getColumnIndexOrThrow("total")),
-                        error = cursor.getString(cursor.getColumnIndexOrThrow("error")),
-                        createdAt = cursor.getLong(cursor.getColumnIndexOrThrow("created_at"))
+                        id = cursor.getLong(iId),
+                        sourceUrl = cursor.getString(iSourceUrl),
+                        platform = cursor.getString(iPlatform),
+                        title = cursor.getString(iTitle),
+                        author = cursor.getString(iAuthor),
+                        thumb = cursor.getString(iThumb),
+                        kind = cursor.getString(iKind),
+                        quality = cursor.getString(iQuality),
+                        mime = cursor.getString(iMime),
+                        fileName = cursor.getString(iFileName),
+                        localUri = cursor.getString(iLocalUri),
+                        status = cursor.getString(iStatus),
+                        bytes = cursor.getLong(iBytes),
+                        total = cursor.getLong(iTotal),
+                        error = cursor.getString(iError),
+                        createdAt = cursor.getLong(iCreatedAt)
                     )
-                }
+                } while (cursor.moveToNext())
             }
         return result
     }
@@ -188,14 +215,18 @@ class HistoryDb(context: Context) : SQLiteOpenHelper(context, "vera.db", null, 1
     }
 
     fun markDone(id: Long, uri: String) {
-        val values = ContentValues().apply {
-            put("status", Status.DONE)
-            put("local_uri", uri)
-            putNull("error")
-            put("bytes", 1)
-            put("total", 1)
-        }
-        writableDatabase.update("downloads", values, "id = ?", arrayOf(id.toString()))
+        writableDatabase.execSQL(
+            """
+            UPDATE downloads
+            SET status = ?,
+                local_uri = ?,
+                error = NULL,
+                bytes = CASE WHEN total > 0 THEN total WHEN bytes > 0 THEN bytes ELSE 1 END,
+                total = CASE WHEN total > 0 THEN total WHEN bytes > 0 THEN bytes ELSE 1 END
+            WHERE id = ?
+            """.trimIndent(),
+            arrayOf<Any>(Status.DONE, uri, id)
+        )
     }
 
     fun markError(id: Long, message: String) {
@@ -303,8 +334,8 @@ class HistoryRepository(private val db: HistoryDb) {
         scope.launch {
             db.updateProgress(id, bytes, total)
             val now = System.currentTimeMillis()
-            if (now - lastRefresh.get() > 400) {
-                lastRefresh.set(now)
+            val prev = lastRefresh.get()
+            if (now - prev > 400 && lastRefresh.compareAndSet(prev, now)) {
                 _state.value = db.all()
             }
         }

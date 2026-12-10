@@ -64,16 +64,23 @@ object LinkDetector {
     fun platformOf(url: String): Platform {
         val host = url.toHttpUrlOrNull()?.host?.lowercase() ?: return Platform.UNKNOWN
         return when {
-            host == "vm.tiktok.com" || host == "vt.tiktok.com" || host.endsWith("tiktok.com") -> Platform.TIKTOK
-            host == "youtu.be" || host.endsWith("youtube.com") -> Platform.YOUTUBE
-            host.endsWith("instagram.com") -> Platform.INSTAGRAM
-            host == "fb.watch" || host.endsWith("facebook.com") -> Platform.FACEBOOK
+            matchesHost(host, "tiktok.com") -> Platform.TIKTOK
+            host == "youtu.be" || matchesHost(host, "youtube.com") -> Platform.YOUTUBE
+            matchesHost(host, "instagram.com") -> Platform.INSTAGRAM
+            host == "fb.watch" || matchesHost(host, "facebook.com") -> Platform.FACEBOOK
             else -> Platform.UNKNOWN
         }
     }
+
+    private fun matchesHost(host: String, domain: String): Boolean =
+        host == domain || host.endsWith(".$domain")
 }
 
 object HtmlUtil {
+    private val hexEntityRegex = Regex("&#x([0-9a-fA-F]+);")
+    private val decEntityRegex = Regex("&#(\\d+);")
+    private val htmlTagRegex = Regex("<[^>]*>")
+
     fun unescape(raw: String): String {
         var value = raw
             .replace("\\/", "/")
@@ -90,23 +97,24 @@ object HtmlUtil {
             .replace("&#x27;", "'")
             .replace("&lt;", "<")
             .replace("&gt;", ">")
-        value = value.replace(Regex("&#x([0-9a-fA-F]+);")) {
+        value = value.replace(hexEntityRegex) {
             runCatching { String(Character.toChars(it.groupValues[1].toInt(16))) }
                 .getOrDefault(it.value)
         }
-        value = value.replace(Regex("&#(\\d+);")) {
+        value = value.replace(decEntityRegex) {
             runCatching { String(Character.toChars(it.groupValues[1].toInt())) }
                 .getOrDefault(it.value)
         }
         return value
     }
 
-    fun stripTags(value: String): String = value.replace(Regex("<[^>]*>"), "").trim()
+    fun stripTags(value: String): String = value.replace(htmlTagRegex, "").trim()
 
     fun meta(html: String, key: String): String? {
+        val escaped = Regex.escape(key)
         val patterns = listOf(
-            Regex("<meta[^>]+(?:property|name)=\"$key\"[^>]+content=\"([^\"]*)\"", RegexOption.IGNORE_CASE),
-            Regex("<meta[^>]+content=\"([^\"]*)\"[^>]+(?:property|name)=\"$key\"", RegexOption.IGNORE_CASE)
+            Regex("<meta[^>]+(?:property|name)=\"$escaped\"[^>]+content=\"([^\"]*)\"", RegexOption.IGNORE_CASE),
+            Regex("<meta[^>]+content=\"([^\"]*)\"[^>]+(?:property|name)=\"$escaped\"", RegexOption.IGNORE_CASE)
         )
         for (pattern in patterns) {
             pattern.find(html)?.let { return unescape(it.groupValues[1]) }

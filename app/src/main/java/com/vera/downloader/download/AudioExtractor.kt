@@ -49,7 +49,7 @@ object AudioExtractor {
             output.delete()
             false
         } finally {
-            runCatching { if (started) muxer?.release() }
+            runCatching { muxer?.release() }
             runCatching { extractor?.release() }
         }
     }

@@ -1,13 +1,18 @@
-name: Release candidate 1.0.3
+name: Android verification and release candidates
 
 on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+    branches: [main]
   workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  group: vera-release-candidate
+  group: vera-candidate-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:
@@ -84,8 +89,11 @@ jobs:
           distribution: temurin
           java-version: '17'
 
-      - name: Synthetic unsigned-container checks
-        run: python3 -I -B -m unittest discover -s .github/scripts -p 'test_verify_unsigned.py'
+      - name: Synthetic candidate checks
+        run: |
+          python3 -I -B -m unittest discover -s .github/scripts -p 'test_verify_unsigned.py'
+          python3 -I -B -m unittest discover -s .github/scripts -p 'test_release_metadata.py'
+          python3 -I -B -m unittest discover -s .github/scripts -p 'test_finalize_candidate.py'
 
       - name: Check Android SDK and release version
         run: |
@@ -112,19 +120,13 @@ jobs:
           test "$sdk_status" = 0
           test -x "$ANDROID_HOME/build-tools/36.0.0/aapt"
           test -x "$ANDROID_HOME/build-tools/36.0.0/apksigner"
-          python3 - <<'PY'
-          import pathlib, re
-          source = pathlib.Path('app/build.gradle.kts').read_text()
-          assert re.search(r'versionName\s*=\s*"1\.0\.3"', source)
-          assert re.search(r'versionCode\s*=\s*5\b', source)
-          assert re.search(r'applicationId\s*=\s*"com\.vera\.downloader"', source)
-          PY
+          python3 -I -B .github/scripts/release_metadata.py
 
       - name: Tests lint and unsigned release build
         run: |
           set -euo pipefail
           status=0
-          bash gradlew :app:testDebugUnitTest :app:lintDebug :app:assembleRelease --no-daemon --console=plain --max-workers=2 -Pkotlin.compiler.execution.strategy=in-process '-Dorg.gradle.jvmargs=-Xmx3g -Dfile.encoding=UTF-8' > "$RUNNER_TEMP/gradle-build.log" 2>&1 || status=$?
+          bash gradlew :app:testDebugUnitTest :app:lintDebug :app:assembleRelease :app:bundleRelease --no-daemon --console=plain --max-workers=2 -Pkotlin.compiler.execution.strategy=in-process '-Dorg.gradle.jvmargs=-Xmx3g -Dfile.encoding=UTF-8' > "$RUNNER_TEMP/gradle-build.log" 2>&1 || status=$?
           BUILD_STATUS="$status" python3 - <<'PY'
           import json, os, pathlib, xml.etree.ElementTree as ET
           tests = [ET.parse(p).getroot() for p in pathlib.Path('app/build/test-results/testDebugUnitTest').glob('TEST-*.xml')]
@@ -154,7 +156,7 @@ jobs:
             test "$python_status" = 0
           fi
 
-      - name: Verify unsigned APK and record provenance
+      - name: Verify APK AAB and provenance
         env:
           SOURCE_SHA: ${{ github.sha }}
           WORKFLOW_REF: ${{ github.workflow_ref }}
@@ -167,40 +169,18 @@ jobs:
             echo 'Unexpected signed APK; stop before distribution'
             exit 1
           fi
+          "$ANDROID_HOME/build-tools/36.0.0/zipalign" -c -P 16 4 "$apk" > "$RUNNER_TEMP/alignment-check.log" 2>&1
           "$ANDROID_HOME/build-tools/36.0.0/aapt" dump badging "$apk" > "$RUNNER_TEMP/badging.txt"
-          python3 - <<'PY'
-          import hashlib, json, os, pathlib, re, subprocess, sys
-          sys.path.insert(0, '.github/scripts')
-          from verify_unsigned import verify_unsigned
-          apk = pathlib.Path('app/build/outputs/apk/release/app-release-unsigned.apk')
-          verify_unsigned(apk.read_bytes())
-          badging = (pathlib.Path(os.environ['RUNNER_TEMP']) / 'badging.txt').read_text()
-          package = re.search(r"^package: name='([^']+)' versionCode='([^']+)' versionName='([^']+)'", badging, re.M)
-          assert package and package.groups() == ('com.vera.downloader', '5', '1.0.3')
-          assert re.search(r"^sdkVersion:'26'$", badging, re.M)
-          assert re.search(r"^targetSdkVersion:'36'$", badging, re.M)
-          assert subprocess.check_output(['git', 'rev-parse', 'HEAD'], text=True).strip() == os.environ['SOURCE_SHA']
-          digest = hashlib.sha256(apk.read_bytes()).hexdigest()
-          manifest = {'source_sha': os.environ['SOURCE_SHA'], 'run_id': os.environ['GITHUB_RUN_ID'],
-              'workflow_ref': os.environ['WORKFLOW_REF'], 'workflow_sha': os.environ['WORKFLOW_SHA'],
-              'workflow_sha256': hashlib.sha256(pathlib.Path('.github/workflows/release-candidate.yml').read_bytes()).hexdigest(),
-              'gradle_wrapper_sha256': hashlib.sha256(pathlib.Path('gradle/wrapper/gradle-wrapper.jar').read_bytes()).hexdigest(),
-              'gradle_properties_sha256': hashlib.sha256(pathlib.Path('gradle/wrapper/gradle-wrapper.properties').read_bytes()).hexdigest(),
-              'run_attempt': os.environ['GITHUB_RUN_ATTEMPT'], 'repository': os.environ['GITHUB_REPOSITORY'],
-              'package': package[1], 'version_code': 5, 'version_name': '1.0.3', 'min_sdk': 26, 'target_sdk': 36,
-              'java': subprocess.check_output(['java', '-version'], stderr=subprocess.STDOUT, text=True).splitlines()[0],
-              'build_tools': '36.0.0', 'unsigned': True, 'apk_sha256': digest, 'apk_size': apk.stat().st_size}
-          pathlib.Path('release-output/manifest.json').write_text(json.dumps(manifest, indent=2))
-          pathlib.Path('release-output/SHA256SUMS.txt').write_text(digest + '  vera-downloader-1.0.3-unsigned.apk\n')
-          print('Unsigned release verified for source', manifest['source_sha'])
-          PY
-          cp -- "$apk" release-output/vera-downloader-1.0.3-unsigned.apk
+          curl --fail --location --silent --show-error --output "$RUNNER_TEMP/bundletool.jar" https://github.com/google/bundletool/releases/download/1.18.3/bundletool-all-1.18.3.jar
+          echo "a099cfa1543f55593bc2ed16a70a7c67fe54b1747bb7301f37fdfd6d91028e29  $RUNNER_TEMP/bundletool.jar" | sha256sum --check --status
+          java -jar "$RUNNER_TEMP/bundletool.jar" validate --bundle=app/build/outputs/bundle/release/app-release.aab > "$RUNNER_TEMP/bundle-validation.log" 2>&1
+          python3 -I -B .github/scripts/release_metadata.py --bundletool "$RUNNER_TEMP/bundletool.jar"
 
       - name: Upload candidate and sanitized reports
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: vera-1.0.3-${{ github.sha }}
+          name: vera-candidate-${{ github.sha }}-${{ github.run_attempt }}
           path: release-output/
           if-no-files-found: error
           retention-days: 7

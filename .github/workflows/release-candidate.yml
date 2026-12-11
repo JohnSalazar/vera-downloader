@@ -90,7 +90,26 @@ jobs:
       - name: Check Android SDK and release version
         run: |
           set -euo pipefail
-          sdkmanager 'platforms;android-36' 'build-tools;36.0.0' > "$RUNNER_TEMP/sdk-install.log" 2>&1
+          sdk_status=0
+          sdk_reason=already_installed
+          if [ ! -x "$ANDROID_HOME/build-tools/36.0.0/aapt" ] || [ ! -d "$ANDROID_HOME/platforms/android-36" ]; then
+            sdk_reason=installation_required
+            sdkmanager_path="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+            if [ ! -x "$sdkmanager_path" ]; then
+              sdk_status=127
+              sdk_reason=manager_missing
+            else
+              JAVA_HOME="${JAVA_HOME_21_X64:-$JAVA_HOME}" "$sdkmanager_path" 'platforms;android-36' 'build-tools;36.0.0' > "$RUNNER_TEMP/sdk-install.log" 2>&1 || sdk_status=$?
+              if [ "$sdk_status" != 0 ]; then sdk_reason=installation_failed; fi
+            fi
+          fi
+          SDK_STATUS="$sdk_status" SDK_REASON="$sdk_reason" python3 - <<'PY'
+          import json, os, pathlib
+          result = {'exit_code': int(os.environ['SDK_STATUS']), 'reason': os.environ['SDK_REASON']}
+          pathlib.Path('release-output/sdk-status.json').write_text(json.dumps(result))
+          print(json.dumps(result))
+          PY
+          test "$sdk_status" = 0
           test -x "$ANDROID_HOME/build-tools/36.0.0/aapt"
           test -x "$ANDROID_HOME/build-tools/36.0.0/apksigner"
           python3 - <<'PY'

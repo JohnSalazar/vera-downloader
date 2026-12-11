@@ -8,6 +8,7 @@ import urllib.request
 SOURCE_FILE = "app/src/main/java/com/vera/downloader/parser/Parsers.kt"
 PUBLIC_URL = "https://www.youtube.com/?hl=en"
 MAX_BYTES = 4 * 1024 * 1024
+EXPECTED_SOURCE_LINE = 393
 KEY_PATTERN = re.compile(r"AIza[A-Za-z0-9_-]{35}")
 
 
@@ -81,21 +82,59 @@ def investigate(findings, source_root, fetch=fetch_public_config):
     return output
 
 
+def evaluate_gate(scanner_exit, findings, report):
+    if type(scanner_exit) is not int or type(findings) is not list:
+        return 1
+    if scanner_exit == 0:
+        return 0 if findings == [] else 1
+    if scanner_exit != 1 or len(findings) != 1:
+        return 1
+    finding = findings[0]
+    if type(finding) is not dict or type(finding.get("StartLine")) is not int:
+        return 1
+    if (finding.get("RuleID"), finding.get("File"), finding.get("StartLine")) != (
+            "gcp-api-key", SOURCE_FILE, EXPECTED_SOURCE_LINE):
+        return 1
+    if type(report) is not dict or type(report.get("schema_version")) is not int or report.get("schema_version") != 1:
+        return 1
+    classified = report.get("findings", [])
+    if report.get("public_source") != PUBLIC_URL or type(classified) is not list or len(classified) != 1:
+        return 1
+    item = classified[0]
+    if type(item) is not dict or any(type(item.get(name)) is not int for name in (
+            "line", "candidate_count", "official_config_unique_count")):
+        return 1
+    expected = {"rule": "gcp-api-key", "file": SOURCE_FILE, "line": EXPECTED_SOURCE_LINE,
+                "status": "public_provider_client_match", "reason": "exact_official_config_match",
+                "scope": "youtube_parser", "candidate_count": 1, "official_config_unique_count": 1}
+    return 0 if item == expected else 1
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--report", required=True)
     parser.add_argument("--output", required=True)
     parser.add_argument("--source-root", default=".")
+    parser.add_argument("--scanner-exit", type=int)
     args = parser.parse_args()
     try:
         findings = json.loads(pathlib.Path(args.report).read_text(encoding="utf-8"))
         assert isinstance(findings, list)
-        result = investigate(findings, args.source_root)
+        if args.scanner_exit == 0 and findings == []:
+            result = {"schema_version": 1, "public_source": PUBLIC_URL, "findings": []}
+        else:
+            result = investigate(findings, args.source_root)
+        gate_exit = evaluate_gate(args.scanner_exit, findings, result) if args.scanner_exit is not None else 0
     except Exception:
         result = {"schema_version": 1, "status": "inconclusive", "reason": "investigation_unavailable"}
+        gate_exit = 1 if args.scanner_exit is not None else 0
+    if args.scanner_exit is not None:
+        result.update(scanner_exit_code=args.scanner_exit, gate_exit_code=gate_exit,
+                      exception_applied=args.scanner_exit == 1 and gate_exit == 0)
     pathlib.Path(args.output).write_text(json.dumps(result, indent=2), encoding="utf-8")
     print("Sanitized investigation report created; no candidate value was transmitted.")
+    return gate_exit
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())

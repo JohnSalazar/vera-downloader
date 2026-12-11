@@ -4,7 +4,7 @@ import tempfile
 import unittest
 from unittest.mock import Mock, MagicMock, patch
 
-from classify_public_client_key import PUBLIC_URL, MAX_BYTES, NoRedirect, SOURCE_FILE, classify, investigate, fetch_public_config, main
+from classify_public_client_key import PUBLIC_URL, MAX_BYTES, NoRedirect, SOURCE_FILE, EXPECTED_SOURCE_LINE, classify, investigate, fetch_public_config, main, evaluate_gate
 
 KEY = "AIza" + "A" * 35  # Synthetic fixture; never a real provider credential.
 OTHER = "AIza" + "B" * 35
@@ -13,6 +13,48 @@ DOCUMENT = '{"INNERTUBE_API_KEY":"' + KEY + '"}'
 
 
 class ClassificationTests(unittest.TestCase):
+    def allowed(self):
+        finding = {"RuleID": "gcp-api-key", "File": SOURCE_FILE, "StartLine": EXPECTED_SOURCE_LINE}
+        item = {"rule": "gcp-api-key", "file": SOURCE_FILE, "line": EXPECTED_SOURCE_LINE,
+                "status": "public_provider_client_match", "reason": "exact_official_config_match",
+                "scope": "youtube_parser", "candidate_count": 1, "official_config_unique_count": 1}
+        return finding, {"schema_version": 1, "public_source": PUBLIC_URL, "findings": [item]}
+
+    def test_gate_requires_exact_reviewed_context_and_live_public_match(self):
+        finding, report = self.allowed()
+        self.assertEqual(0, evaluate_gate(1, [finding], report))
+        self.assertEqual(0, evaluate_gate(0, [], {}))
+        self.assertEqual(1, evaluate_gate(0, [finding], report))
+        for status in (2, 127, 137):
+            self.assertEqual(1, evaluate_gate(status, [finding], report))
+        self.assertEqual(1, evaluate_gate(1, [], report))
+        self.assertEqual(1, evaluate_gate(1, [finding, finding], report))
+
+    def test_other_secrets_locations_and_inconclusive_reports_stay_blocked(self):
+        finding, report = self.allowed()
+        for key, value in (("RuleID", "other"), ("File", "other.kt"), ("StartLine", 394)):
+            changed = dict(finding, **{key: value})
+            self.assertEqual(1, evaluate_gate(1, [changed], report))
+        self.assertEqual(1, evaluate_gate(1, [finding], dict(report, public_source="https://example.invalid")))
+        self.assertEqual(1, evaluate_gate(1, [finding], dict(report, findings=[])))
+        for key, value in (("status", "inconclusive"), ("scope", "other"),
+                           ("candidate_count", 2), ("official_config_unique_count", 0)):
+            changed = dict(report["findings"][0], **{key: value})
+            self.assertEqual(1, evaluate_gate(1, [finding], dict(report, findings=[changed])))
+
+    def test_gate_rejects_malformed_schema_and_boolean_integer_substitutes(self):
+        finding, report = self.allowed()
+        for code in (False, True, "1", None):
+            self.assertEqual(1, evaluate_gate(code, [finding], report))
+        self.assertEqual(1, evaluate_gate(1, None, report))
+        self.assertEqual(1, evaluate_gate(1, ["not a finding"], report))
+        self.assertEqual(1, evaluate_gate(1, [dict(finding, StartLine="393")], report))
+        for invalid in (None, {}, dict(report, schema_version=True), dict(report, schema_version=2),
+                        dict(report, findings=None), dict(report, findings=["not an item"])):
+            self.assertEqual(1, evaluate_gate(1, [finding], invalid))
+        for name in ("line", "candidate_count", "official_config_unique_count"):
+            changed = dict(report["findings"][0], **{name: True})
+            self.assertEqual(1, evaluate_gate(1, [finding], dict(report, findings=[changed])))
     def test_exact_public_match_and_no_candidate_sent_to_fetcher(self):
         fetch = Mock(return_value=DOCUMENT)
         result = classify(SOURCE, 2, fetch)
@@ -124,6 +166,28 @@ class ClassificationTests(unittest.TestCase):
             with patch("sys.argv", argv):
                 main()
             self.assertEqual("investigation_unavailable", json.loads(output.read_text())["reason"])
+
+    def test_cli_enforcement_records_original_scanner_result_and_fails_closed(self):
+        with tempfile.TemporaryDirectory() as directory:
+            report = pathlib.Path(directory) / "report.json"
+            output = pathlib.Path(directory) / "output.json"
+            finding, sanitized = self.allowed()
+            report.write_text(json.dumps([finding]))
+            argv = ["classifier", "--report", str(report), "--output", str(output), "--scanner-exit", "1"]
+            with patch("sys.argv", argv), patch("classify_public_client_key.investigate", return_value=sanitized):
+                self.assertEqual(0, main())
+            result = json.loads(output.read_text())
+            self.assertEqual(1, result["scanner_exit_code"])
+            self.assertTrue(result["exception_applied"])
+            self.assertNotIn(KEY, json.dumps(result))
+            report.write_text("invalid synthetic JSON")
+            with patch("sys.argv", argv):
+                self.assertEqual(1, main())
+            report.write_text("[]")
+            argv[-1] = "0"
+            with patch("sys.argv", argv), patch("classify_public_client_key.investigate") as investigate_mock:
+                self.assertEqual(0, main())
+                investigate_mock.assert_not_called()
 
 
 if __name__ == "__main__":

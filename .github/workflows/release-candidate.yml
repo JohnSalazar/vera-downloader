@@ -1,11 +1,8 @@
 name: Android verification and release candidates
 
+# Desativado para disparo automático (builds e releases rodam localmente via scripts/release.ps1
+# para não consumir créditos do GitHub Actions). Só roda se acionado manualmente.
 on:
-  push:
-    branches: [main]
-    tags: ['v*']
-  pull_request:
-    branches: [main]
   workflow_dispatch:
 
 permissions:

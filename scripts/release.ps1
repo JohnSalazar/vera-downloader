@@ -125,6 +125,18 @@ function ConvertFrom-SecureToPlain {
     }
 }
 
+function Test-NativeExitZero {
+    param([scriptblock]$Command)
+    $prev = $ErrorActionPreference
+    $ErrorActionPreference = "Continue"
+    try {
+        & $Command 2>&1 | Out-Null
+        return ($LASTEXITCODE -eq 0)
+    } finally {
+        $ErrorActionPreference = $prev
+    }
+}
+
 # 0) Pedir e validar a senha da keystore ANTES de gastar tempo no build
 $verified = $false
 $plainPass = $null
@@ -133,8 +145,7 @@ try {
         $sec = Read-Host -Prompt "Senha da keystore ($KeyAlias em $(Split-Path $KeystorePath -Leaf))" -AsSecureString
         $plainPass = ConvertFrom-SecureToPlain $sec
         $env:VERA_KS_PASS = $plainPass
-        & $KeytoolExe -list -keystore $KeystorePath -alias $KeyAlias -storepass:env VERA_KS_PASS 2>&1 | Out-Null
-        if ($LASTEXITCODE -eq 0) {
+        if (Test-NativeExitZero { & $KeytoolExe -list -keystore $KeystorePath -alias $KeyAlias -storepass:env VERA_KS_PASS }) {
             $verified = $true
             Write-Host "[OK] Senha da keystore validada." -ForegroundColor Green
             break
@@ -240,8 +251,7 @@ try {
             Write-Host "[5/6] Publicando GitHub Release $Tag com APK e AAB assinados..." -ForegroundColor Cyan
             Push-Location $RepoRoot
             try {
-                & gh release view $Tag 2>&1 | Out-Null
-                if ($LASTEXITCODE -eq 0) {
+                if (Test-NativeExitZero { & gh release view $Tag }) {
                     & gh release upload $Tag $SignedApk $SignedAab --clobber
                 } else {
                     & gh release create $Tag $SignedApk $SignedAab --title "Vera Downloader $Tag" --notes $ReleaseNotes

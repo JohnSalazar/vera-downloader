@@ -153,6 +153,7 @@ import com.google.android.play.core.appupdate.AppUpdateManagerFactory
 import com.google.android.play.core.install.model.AppUpdateType
 import com.google.android.play.core.install.model.UpdateAvailability
 import com.vera.downloader.core.Platform
+import com.vera.downloader.core.UrlSafety
 import com.vera.downloader.data.DownloadRecord
 import com.vera.downloader.data.DownloadRules
 import com.vera.downloader.data.Status
@@ -353,7 +354,7 @@ private fun DrawerContent(state: UiState, vm: MainViewModel, onClose: () -> Unit
             }
             Spacer(Modifier.height(16.dp))
             Text(
-                "V${BuildConfig.VERSION_NAME} (debug)",
+                if (BuildConfig.DEBUG) "V${BuildConfig.VERSION_NAME} (debug)" else "V${BuildConfig.VERSION_NAME}",
                 fontSize = 11.sp,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.fillMaxWidth(),
@@ -813,7 +814,7 @@ private fun FrequentAuthors(state: UiState, vm: MainViewModel) {
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
                     AsyncImage(
-                        model = record?.thumb,
+                        model = UrlSafety.sanitizeHttpsUrl(record?.thumb),
                         contentDescription = author,
                         contentScale = ContentScale.Crop,
                         modifier = Modifier
@@ -1026,9 +1027,10 @@ private fun CoverCard(result: ParseResult) {
                     )
                 )
         ) {
-            if (!result.coverUrl.isNullOrBlank()) {
+            val safeCover = UrlSafety.sanitizeHttpsUrl(result.coverUrl)
+            if (safeCover != null) {
                 AsyncImage(
-                    model = result.coverUrl,
+                    model = safeCover,
                     contentDescription = null,
                     contentScale = ContentScale.Crop,
                     modifier = Modifier.fillMaxSize()
@@ -1138,17 +1140,20 @@ private fun ImageSelector(images: List<MediaItem>, vm: MainViewModel) {
                             }
                         }
                 ) {
-                    AsyncImage(
-                        model = ImageRequest.Builder(context)
-                            .data(item.url)
-                            .apply {
-                                item.headers.forEach { (key, value) -> addHeader(key, value) }
-                            }
-                            .build(),
-                        contentDescription = item.quality,
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier.fillMaxSize()
-                    )
+                    val safeItemUrl = UrlSafety.sanitizeHttpsUrl(item.url)
+                    if (safeItemUrl != null) {
+                        AsyncImage(
+                            model = ImageRequest.Builder(context)
+                                .data(safeItemUrl)
+                                .apply {
+                                    item.headers.forEach { (key, value) -> addHeader(key, value) }
+                                }
+                                .build(),
+                            contentDescription = item.quality,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    }
                     if (isSelected) {
                         Box(
                             Modifier
@@ -1632,7 +1637,7 @@ private fun Thumb(
         val model = if (record.kind == MediaKind.IMAGE.name && !record.localUri.isNullOrBlank()) {
             record.localUri
         } else {
-            record.thumb
+            UrlSafety.sanitizeHttpsUrl(record.thumb)
         }
         if (!model.isNullOrBlank()) {
             AsyncImage(
@@ -1806,6 +1811,7 @@ private fun UpdateCard(vm: MainViewModel) {
 private fun openStore(context: Context) {
     val pkg = context.packageName
     val market = Intent(Intent.ACTION_VIEW, Uri.parse("market://details?id=$pkg"))
+        .setPackage("com.android.vending")
         .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
     runCatching { context.startActivity(market) }.onFailure {
         runCatching {
@@ -1813,7 +1819,9 @@ private fun openStore(context: Context) {
                 Intent(
                     Intent.ACTION_VIEW,
                     Uri.parse("https://play.google.com/store/apps/details?id=$pkg")
-                ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                )
+                    .addCategory(Intent.CATEGORY_BROWSABLE)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             )
         }
     }

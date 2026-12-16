@@ -129,11 +129,13 @@ class OverlayDownloadActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
-        runCatching {
-            startService(
-                Intent(this, TikTokOverlayService::class.java)
-                    .setAction(TikTokOverlayService.ACTION_SHOW)
-            )
+        if (!isChangingConfigurations) {
+            runCatching {
+                startService(
+                    Intent(this, TikTokOverlayService::class.java)
+                        .setAction(TikTokOverlayService.ACTION_SHOW)
+                )
+            }
         }
         super.onDestroy()
     }

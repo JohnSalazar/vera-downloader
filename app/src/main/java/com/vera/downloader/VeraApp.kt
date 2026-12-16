@@ -3,10 +3,12 @@ package com.vera.downloader
 import android.app.Application
 import android.app.NotificationChannel
 import android.app.NotificationManager
+import coil.ImageLoader
+import coil.ImageLoaderFactory
 import com.vera.downloader.data.Graph
 import com.vera.downloader.i18n.I18n
 
-class VeraApp : Application() {
+class VeraApp : Application(), ImageLoaderFactory {
     override fun onCreate() {
         super.onCreate()
         I18n.load(this)
@@ -20,6 +22,11 @@ class VeraApp : Application() {
         channel.setShowBadge(false)
         manager.createNotificationChannel(channel)
     }
+
+    override fun newImageLoader(): ImageLoader =
+        ImageLoader.Builder(this)
+            .okHttpClient { Graph.http.okHttp }
+            .build()
 
     companion object {
         const val CHANNEL = "vera_downloads"

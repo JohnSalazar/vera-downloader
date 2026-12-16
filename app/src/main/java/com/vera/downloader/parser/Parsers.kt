@@ -8,6 +8,8 @@ import com.vera.downloader.core.MediaKind
 import com.vera.downloader.core.ParseException
 import com.vera.downloader.core.ParseResult
 import com.vera.downloader.core.Platform
+import com.vera.downloader.core.UrlSafety
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import org.json.JSONArray
 import org.json.JSONObject
 import java.net.URLEncoder
@@ -49,8 +51,8 @@ class TikTokParser(private val http: Http) : MediaParser {
             value.contains("mime_type=audio", ignoreCase = true) ||
                 value.contains("audio_mp4", ignoreCase = true)
 
-        val hd = data.optString("hdplay")
-        val sd = data.optString("play")
+        val hd = UrlSafety.sanitizeHttpsUrl(data.optString("hdplay")).orEmpty()
+        val sd = UrlSafety.sanitizeHttpsUrl(data.optString("play")).orEmpty()
         if (hd.isNotBlank() && !audioUrl(hd)) {
             items += MediaItem(
                 MediaKind.VIDEO, hd, "HD", "mp4", "video/mp4",
@@ -63,7 +65,7 @@ class TikTokParser(private val http: Http) : MediaParser {
                 data.optLong("size").takeIf { it > 0 }, headers, true
             )
         }
-        val music = data.optString("music")
+        val music = UrlSafety.sanitizeHttpsUrl(data.optString("music")).orEmpty()
         val audio = music.ifBlank { if (isPhoto && audioUrl(hd)) hd else "" }
         if (audio.isNotBlank()) {
             val m4a = audioUrl(audio)
@@ -78,33 +80,31 @@ class TikTokParser(private val http: Http) : MediaParser {
                 true
             )
         }
+        val safeImages = mutableListOf<String>()
         if (images != null) {
             for (index in 0 until images.length()) {
-                val imageUrl = images.optString(index)
-                if (imageUrl.isNotBlank()) {
-                    val (extension, mime) = imageType(imageUrl)
-                    items += MediaItem(
-                        MediaKind.IMAGE, imageUrl, "Imagem ${index + 1}", extension, mime,
-                        null, headers, true
-                    )
-                }
+                val imageUrl = UrlSafety.sanitizeHttpsUrl(images.optString(index)) ?: continue
+                safeImages += imageUrl
+                val (extension, mime) = imageType(imageUrl)
+                items += MediaItem(
+                    MediaKind.IMAGE, imageUrl, "Imagem ${safeImages.size}", extension, mime,
+                    null, headers, true
+                )
             }
         }
-        if (isPhoto && items.any { it.kind == MediaKind.IMAGE }) {
-            val imagesList = (0 until (images?.length() ?: 0))
-                .mapNotNull { images?.optString(it)?.takeIf { url -> url.isNotBlank() } }
+        if (isPhoto && safeImages.isNotEmpty()) {
             items.add(
                 0,
                 MediaItem(
                     MediaKind.VIDEO,
-                    audio.ifBlank { imagesList.firstOrNull().orEmpty() },
+                    audio.ifBlank { safeImages.firstOrNull().orEmpty() },
                     "Slideshow",
                     "mp4",
                     "video/mp4",
                     null,
                     headers,
                     true,
-                    slideshowImages = imagesList
+                    slideshowImages = safeImages
                 )
             )
         }
@@ -116,7 +116,7 @@ class TikTokParser(private val http: Http) : MediaParser {
             sourceUrl = url,
             title = title,
             author = author,
-            coverUrl = data.optString("cover").takeIf { it.isNotBlank() },
+            coverUrl = UrlSafety.sanitizeHttpsUrl(data.optString("cover")),
             durationMs = durationMs,
             items = items,
             provider = id
@@ -249,13 +249,13 @@ class YouTubeParser(private val http: Http) : MediaParser {
         val durationMs = details.optLong("lengthSeconds").takeIf { it > 0 }?.times(1000)
         val thumbs = details.optJSONObject("thumbnail")?.optJSONArray("thumbnails")
         val cover = if (thumbs != null && thumbs.length() > 0) {
-            thumbs.optJSONObject(thumbs.length() - 1)?.optString("url")
+            UrlSafety.sanitizeHttpsUrl(thumbs.optJSONObject(thumbs.length() - 1)?.optString("url"))
         } else null
 
         val items = mutableListOf<MediaItem>()
         val muxed = bestMuxed(streaming.optJSONArray("formats"))
         if (muxed != null && streaming.optJSONArray("adaptiveFormats") == null) {
-            val videoUrl = muxed.optString("url")
+            val videoUrl = UrlSafety.sanitizeHttpsUrl(muxed.optString("url")).orEmpty()
             if (videoUrl.isNotBlank()) {
                 val height = muxed.optInt("height", 0)
                 items += MediaItem(
@@ -305,9 +305,9 @@ class YouTubeParser(private val http: Http) : MediaParser {
                 ?: knownSizes.minByOrNull { it.optLong("contentLength") }
                 ?: videos.maxByOrNull { it.optInt("height", 0) }
                 ?: return null
-            val videoUrl = selectedVideo.optString("url")
+            val videoUrl = UrlSafety.sanitizeHttpsUrl(selectedVideo.optString("url")).orEmpty()
             if (videoUrl.isBlank()) return null
-            val audioUrl = selectedAudio?.optString("url")?.takeIf { it.isNotBlank() }
+            val audioUrl = UrlSafety.sanitizeHttpsUrl(selectedAudio?.optString("url"))
             val videoSize = selectedVideo.optLong("contentLength").takeIf { it > 0 } ?: 0L
             val height = selectedVideo.optInt("height", 0)
             items += MediaItem(
@@ -364,14 +364,19 @@ class YouTubeParser(private val http: Http) : MediaParser {
         return best
     }
 
-    private fun extractVideoId(url: String): String? {
-        val patterns = listOf(
-            Regex("""youtu\.be/([A-Za-z0-9_-]{11})"""),
-            Regex("""[?&]v=([A-Za-z0-9_-]{11})"""),
-            Regex("""/(?:shorts|embed|live|v)/([A-Za-z0-9_-]{11})""")
-        )
-        for (pattern in patterns) {
-            pattern.find(url)?.let { return it.groupValues[1] }
+    internal fun extractVideoId(url: String): String? {
+        val parsed = url.toHttpUrlOrNull() ?: return null
+        val host = parsed.host.lowercase()
+        val idRegex = Regex("""^[A-Za-z0-9_-]{11}$""")
+        if (host == "youtu.be") {
+            return parsed.pathSegments.firstOrNull()?.takeIf { idRegex.matches(it) }
+        }
+        if (UrlSafety.matchesDomain(host, "youtube.com")) {
+            parsed.queryParameter("v")?.takeIf { idRegex.matches(it) }?.let { return it }
+            val segments = parsed.pathSegments
+            if (segments.size >= 2 && segments[0] in setOf("shorts", "embed", "live", "v")) {
+                segments[1].takeIf { idRegex.matches(it) }?.let { return it }
+            }
         }
         return null
     }
@@ -459,16 +464,14 @@ class InstagramParser(private val http: Http) : MediaParser {
                 "Accept-Language" to "en-US,en;q=0.9"
             )
         )
-        val cleaned = HtmlUtil.unescape(html)
-        val video = embeddedUrls(cleaned, "video_url").firstOrNull()
-        val images = embeddedUrls(cleaned, "display_url")
-            .filter { it.isNotBlank() }
+        val video = embeddedUrlsFromScripts(html, "video_url").firstOrNull()
+        val images = embeddedUrlsFromScripts(html, "display_url")
             .distinct()
             .toList()
         val title = HtmlUtil.meta(html, "og:title")
-            ?: HtmlUtil.firstMatch(html, "<title>(.*?)</title>")
+            ?: HtmlUtil.titleText(html)
             ?: "Publicação do Instagram"
-        val cover = HtmlUtil.meta(html, "og:image") ?: images.firstOrNull()
+        val cover = UrlSafety.sanitizeHttpsUrl(HtmlUtil.meta(html, "og:image")) ?: images.firstOrNull()
         val headers = mapOf(
             "Referer" to "https://www.instagram.com/",
             "User-Agent" to INSTAGRAM_MOBILE_UA
@@ -514,12 +517,22 @@ class InstagramParser(private val http: Http) : MediaParser {
         )
     }
 
-    private fun embeddedUrls(html: String, key: String): List<String> {
-        val source = html.replace("\\\"", "\"")
+    internal fun embeddedUrlsFromScripts(html: String, key: String): List<String> {
+        val scripts = HtmlUtil.scriptContents(html)
+        val result = mutableListOf<String>()
+        for (script in scripts) {
+            result += extractJsonKeyUrls(script, key)
+        }
+        return result
+    }
+
+    private fun extractJsonKeyUrls(script: String, key: String): List<String> {
+        // Handle both normal JSON ("video_url":"...") and escaped JSON-in-string (\"video_url\":\"...\")
+        val source = script.replace("\\\"", "\"")
         val result = mutableListOf<String>()
         var from = 0
+        val marker = "\"$key\":\""
         while (true) {
-            val marker = "\"$key\":\""
             val start = source.indexOf(marker, from)
             if (start < 0) break
             var index = start + marker.length
@@ -537,20 +550,10 @@ class InstagramParser(private val http: Http) : MediaParser {
                 value.append(char)
                 index++
             }
-            val decoded = unescapeJson(value.toString())
-            if (decoded.startsWith("http")) result += decoded
+            val decoded = HtmlUtil.unescapeJsonValue(value.toString())
+            UrlSafety.sanitizeHttpsUrl(decoded)?.let { result += it }
             from = index
         }
-        return result
-    }
-
-    private fun unescapeJson(value: String): String {
-        var result = value
-        result = Regex("\\\\+u([0-9a-fA-F]{4})").replace(result) {
-            it.groupValues[1].toInt(16).toChar().toString()
-        }
-        result = result.replace(Regex("\\\\+/"), "/")
-        result = result.replace("\\", "")
         return result
     }
 
@@ -569,7 +572,7 @@ class InstagramParser(private val http: Http) : MediaParser {
             val json = JSONObject(raw)
             val title = json.optString("title").ifBlank { "Publicação do Instagram" }
             val author = json.optString("author_name").takeIf { it.isNotBlank() }
-            val cover = json.optString("thumbnail_url").takeIf { it.isNotBlank() }
+            val cover = UrlSafety.sanitizeHttpsUrl(json.optString("thumbnail_url"))
             if (title.isBlank() && cover == null) return null
             val imageItems = if (cover != null) {
                 listOf(
@@ -619,12 +622,16 @@ class FacebookParser(private val http: Http) : MediaParser {
             "Accept" to "text/html,application/xhtml+xml",
             "Accept-Language" to "en-US,en;q=0.9"
         )
-        val resolved = runCatching { http.getResolved(url, mobileHeaders) }.getOrNull()
+        val resolved = runCatching {
+            http.getResolved(url, mobileHeaders, FACEBOOK_PAGE_DOMAINS)
+        }.getOrNull()
         val page = resolved?.second
         val canonical = resolved?.first ?: url
         if (page != null) {
-            val video = HtmlUtil.meta(page, "og:video")
-                ?: HtmlUtil.meta(page, "og:video:secure_url")
+            val safeOgUrl = UrlSafety.sanitizeHttpsUrl(HtmlUtil.meta(page, "og:url"), FACEBOOK_PAGE_DOMAINS)
+                ?: canonical
+            val video = UrlSafety.sanitizeHttpsUrl(HtmlUtil.meta(page, "og:video"))
+                ?: UrlSafety.sanitizeHttpsUrl(HtmlUtil.meta(page, "og:video:secure_url"))
             if (!video.isNullOrBlank()) {
                 val headers = mapOf(
                     "Referer" to "https://www.facebook.com/",
@@ -632,11 +639,11 @@ class FacebookParser(private val http: Http) : MediaParser {
                 )
                 return ParseResult(
                     platform = Platform.FACEBOOK,
-                    sourceUrl = HtmlUtil.meta(page, "og:url") ?: canonical,
+                    sourceUrl = safeOgUrl,
                     title = HtmlUtil.meta(page, "og:title")?.let { HtmlUtil.stripTags(it) }
                         ?: "Vídeo do Facebook",
                     author = null,
-                    coverUrl = HtmlUtil.meta(page, "og:image"),
+                    coverUrl = UrlSafety.sanitizeHttpsUrl(HtmlUtil.meta(page, "og:image")),
                     durationMs = null,
                     items = listOf(
                         MediaItem(
@@ -651,11 +658,11 @@ class FacebookParser(private val http: Http) : MediaParser {
                     provider = id
                 )
             }
-            val image = HtmlUtil.meta(page, "og:image")
+            val image = UrlSafety.sanitizeHttpsUrl(HtmlUtil.meta(page, "og:image"))
             if (!image.isNullOrBlank()) {
                 return ParseResult(
                     platform = Platform.FACEBOOK,
-                    sourceUrl = HtmlUtil.meta(page, "og:url") ?: canonical,
+                    sourceUrl = safeOgUrl,
                     title = HtmlUtil.meta(page, "og:title")?.let { HtmlUtil.stripTags(it) }
                         ?: "Imagem do Facebook",
                     author = null,
@@ -680,14 +687,13 @@ class FacebookParser(private val http: Http) : MediaParser {
         val plugin = "https://www.facebook.com/plugins/video.php?href=" +
             URLEncoder.encode(canonical, "UTF-8") + "&show_text=false&width=560"
         val html = http.get(plugin, mobileHeaders)
-        val cleaned = HtmlUtil.unescape(html)
-        val hd = HtmlUtil.firstMatch(cleaned, "\"hd_src\":\"(.*?)\"")
-            ?: HtmlUtil.firstMatch(cleaned, "\"browser_native_hd_url\":\"(.*?)\"")
-        val sd = HtmlUtil.firstMatch(cleaned, "\"sd_src\":\"(.*?)\"")
-            ?: HtmlUtil.firstMatch(cleaned, "\"browser_native_sd_url\":\"(.*?)\"")
-            ?: HtmlUtil.firstMatch(cleaned, "\"playable_url\":\"(.*?)\"")
+        val hd = extractScriptUrl(html, "hd_src")
+            ?: extractScriptUrl(html, "browser_native_hd_url")
+        val sd = extractScriptUrl(html, "sd_src")
+            ?: extractScriptUrl(html, "browser_native_sd_url")
+            ?: extractScriptUrl(html, "playable_url")
         val title = HtmlUtil.meta(html, "og:title") ?: "Vídeo do Facebook"
-        val cover = HtmlUtil.meta(html, "og:image")
+        val cover = UrlSafety.sanitizeHttpsUrl(HtmlUtil.meta(html, "og:image"))
         val headers = mapOf(
             "Referer" to "https://www.facebook.com/",
             "User-Agent" to MOBILE_UA
@@ -711,7 +717,7 @@ class FacebookParser(private val http: Http) : MediaParser {
             )
         }
         if (items.isEmpty()) {
-            val image = cover ?: HtmlUtil.meta(html, "og:image")
+            val image = cover
             if (!image.isNullOrBlank()) {
                 return ParseResult(
                     platform = Platform.FACEBOOK,
@@ -743,7 +749,35 @@ class FacebookParser(private val http: Http) : MediaParser {
         )
     }
 
+    internal fun extractScriptUrl(html: String, key: String): String? {
+        val marker = "\"$key\":\""
+        for (script in HtmlUtil.scriptContents(html)) {
+            val source = script.replace("\\\"", "\"")
+            val start = source.indexOf(marker)
+            if (start < 0) continue
+            var index = start + marker.length
+            val value = StringBuilder()
+            while (index < source.length) {
+                val ch = source[index]
+                if (ch == '\\' && index + 1 < source.length) {
+                    if (source[index + 1] == '"') break
+                    value.append(ch)
+                    value.append(source[index + 1])
+                    index += 2
+                    continue
+                }
+                if (ch == '"') break
+                value.append(ch)
+                index++
+            }
+            val decoded = HtmlUtil.unescapeJsonValue(value.toString())
+            UrlSafety.sanitizeHttpsUrl(decoded)?.let { return it }
+        }
+        return null
+    }
+
     companion object {
+        private val FACEBOOK_PAGE_DOMAINS = setOf("facebook.com", "fb.watch", "fb.com")
         private const val MOBILE_UA =
             "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1"
     }

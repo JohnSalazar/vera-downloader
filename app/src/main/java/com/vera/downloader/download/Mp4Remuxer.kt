@@ -14,7 +14,12 @@ import java.nio.ByteBuffer
  * sem recodificar. Usado quando a plataforma entrega DASH (faixas separadas).
  */
 object Mp4Remuxer {
-    fun remux(video: File, audio: File, output: File): Boolean {
+    fun remux(
+        video: File,
+        audio: File,
+        output: File,
+        isCancelled: () -> Boolean = { false }
+    ): Boolean {
         var videoExtractor: MediaExtractor? = null
         var audioExtractor: MediaExtractor? = null
         var muxer: MediaMuxer? = null
@@ -34,7 +39,7 @@ object Mp4Remuxer {
             }
             if (probeMime != null && probeMime != MediaFormat.MIMETYPE_AUDIO_AAC) {
                 val aac = File(audio.parentFile, "vera_aac_${System.nanoTime()}.m4a")
-                if (AudioTranscoder.toAac(audio, aac)) {
+                if (AudioTranscoder.toAac(audio, aac, isCancelled)) {
                     transcoded = aac
                     audioSource = aac
                 }
@@ -55,7 +60,7 @@ object Mp4Remuxer {
             muxer.start()
             copyInterleaved(
                 videoExtractor, videoTrack, audioExtractor, audioTrack,
-                muxer, videoOut, audioOut
+                muxer, videoOut, audioOut, isCancelled
             )
             muxer.stop()
             success = output.length() > 0
@@ -110,7 +115,8 @@ object Mp4Remuxer {
         audioTrack: Int,
         muxer: MediaMuxer,
         videoOut: Int,
-        audioOut: Int
+        audioOut: Int,
+        isCancelled: () -> Boolean
     ) {
         videoExtractor.selectTrack(videoTrack)
         audioExtractor.selectTrack(audioTrack)
@@ -119,7 +125,13 @@ object Mp4Remuxer {
         val info = MediaCodec.BufferInfo()
         var videoDone = false
         var audioDone = false
+        var samples = 0
+        val deadlineNs = System.nanoTime() + MediaGuards.MAX_MEDIA_PROCESS_MS * 1_000_000L
         while (!videoDone || !audioDone) {
+            if (isCancelled()) error("Remux cancelado")
+            if (System.nanoTime() > deadlineNs || samples >= MediaGuards.MAX_MEDIA_SAMPLES) {
+                error("Limite de tempo ou amostras excedido no remux")
+            }
             val videoTime = if (!videoDone) videoExtractor.sampleTime else Long.MAX_VALUE
             val audioTime = if (!audioDone) audioExtractor.sampleTime else Long.MAX_VALUE
             if (videoTime == -1L) videoDone = true
@@ -130,6 +142,7 @@ object Mp4Remuxer {
             } else {
                 audioDone = !writeSample(audioExtractor, audioBuffer, muxer, audioOut, info)
             }
+            samples++
         }
         videoExtractor.unselectTrack(videoTrack)
         audioExtractor.unselectTrack(audioTrack)
@@ -138,8 +151,8 @@ object Mp4Remuxer {
     private fun bufferFor(format: MediaFormat): ByteBuffer {
         val hinted = if (format.containsKey(MediaFormat.KEY_MAX_INPUT_SIZE)) {
             format.getInteger(MediaFormat.KEY_MAX_INPUT_SIZE)
-        } else 0
-        return ByteBuffer.allocateDirect(if (hinted > 0) hinted else 1 shl 20)
+        } else null
+        return ByteBuffer.allocateDirect(MediaGuards.safeDirectBufferSize(hinted))
     }
 
     private fun writeSample(

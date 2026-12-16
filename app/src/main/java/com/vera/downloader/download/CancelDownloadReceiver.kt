@@ -8,6 +8,7 @@ import com.vera.downloader.data.Graph
 /** Cancelamento explícito pela notificação (ação ou swipe). */
 class CancelDownloadReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
+        if (intent.action != ACTION_CANCEL) return
         val id = intent.getLongExtra("id", -1L)
         if (id <= 0) return
         Downloads.cancel(context, id)

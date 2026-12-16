@@ -27,6 +27,7 @@ import com.vera.downloader.i18n.I18n
 import com.vera.downloader.core.MediaItem
 import com.vera.downloader.core.MediaKind
 import com.vera.downloader.core.ParseResult
+import com.vera.downloader.core.UrlSafety
 import com.vera.downloader.data.Graph
 import com.vera.downloader.data.Status
 import kotlinx.coroutines.Dispatchers
@@ -113,7 +114,8 @@ object Downloads {
             .take(40)
             .trim()
             .ifBlank { "midia" }
-        return "${safe}_${System.currentTimeMillis()}.${item.extension}"
+        val ext = MediaGuards.sanitizeExtension(item.extension)
+        return "${safe}_${System.currentTimeMillis()}.$ext"
     }
 }
 
@@ -125,25 +127,29 @@ class DownloadWorker(
     override suspend fun doWork(): Result {
         val id = inputData.getLong("id", -1L)
         if (id <= 0) return Result.failure()
-        val url = inputData.getString("url") ?: return Result.failure()
-        val audioUrl = inputData.getString("audioUrl")?.takeIf { it.isNotBlank() }
+        val rawUrl = inputData.getString("url") ?: return Result.failure()
+        val url = if (rawUrl.isBlank()) "" else (UrlSafety.sanitizeHttpsUrl(rawUrl) ?: return Result.failure())
+        val rawAudioUrl = inputData.getString("audioUrl")?.takeIf { it.isNotBlank() }
+        val audioUrl = if (rawAudioUrl == null) null else (UrlSafety.sanitizeHttpsUrl(rawAudioUrl) ?: return Result.failure())
         val mime = inputData.getString("mime") ?: "application/octet-stream"
         val kind = inputData.getString("kind") ?: MediaKind.VIDEO.name
         val fileName = inputData.getString("fileName") ?: "vera_${System.currentTimeMillis()}"
         val title = inputData.getString("title") ?: "Download"
         val headers = parseHeaders(inputData.getString("headers"))
-        val totalHint = inputData.getLong("size", 0L)
+        val totalHint = inputData.getLong("size", 0L).coerceIn(0L, MediaGuards.MAX_DOWNLOAD_BYTES)
         val extractAudio = inputData.getBoolean("extractAudio", false)
         val slideshowImages = runCatching {
             val array = JSONArray(inputData.getString("slideshowImages").orEmpty())
             (0 until array.length()).mapNotNull { index ->
-                array.optString(index).takeIf { it.isNotBlank() }
+                UrlSafety.sanitizeHttpsUrl(array.optString(index))
             }
         }.getOrDefault(emptyList())
+        if (url.isBlank() && slideshowImages.isEmpty()) return Result.failure()
 
         setForeground(foreground(0, totalHint, title))
         val videoFile = File(applicationContext.cacheDir, "vera_${id}_v.tmp")
         val tempFiles = mutableListOf(videoFile)
+        val cancelled: () -> Boolean = { isStopped }
         return try {
             var downloaded = 0L
             val finalFile: File
@@ -152,8 +158,8 @@ class DownloadWorker(
                     downloaded = value
                 }
                 val audioFile = File(applicationContext.cacheDir, "vera_${id}_audio.m4a").also { tempFiles += it }
-                if (!AudioExtractor.extract(videoFile, audioFile) &&
-                    !AudioTranscoder.toAac(videoFile, audioFile)
+                if (!AudioExtractor.extract(videoFile, audioFile, cancelled) &&
+                    !AudioTranscoder.toAac(videoFile, audioFile, cancelled)
                 ) {
                     throw IOException("Não foi possível extrair o áudio deste vídeo")
                 }
@@ -170,7 +176,8 @@ class DownloadWorker(
                     audioFile.takeIf { it.exists() && it.length() > 0 },
                     output,
                     headers,
-                    inputData.getString("thumb")
+                    UrlSafety.sanitizeHttpsUrl(inputData.getString("thumb")),
+                    cancelled
                 ) { progress ->
                     report(id, (progress * 1000).toLong(), 1000L, title)
                 }
@@ -190,7 +197,7 @@ class DownloadWorker(
                         downloaded = base + value
                     }
                     val muxed = File(applicationContext.cacheDir, "vera_${id}_mux.mp4").also { tempFiles += it }
-                    result = if (Mp4Remuxer.remux(videoFile, audioFile, muxed)) muxed else videoFile
+                    result = if (Mp4Remuxer.remux(videoFile, audioFile, muxed, cancelled)) muxed else videoFile
                 }
                 finalFile = result
             }
@@ -280,9 +287,14 @@ class DownloadWorker(
             if (!response.isSuccessful) throw IOException("HTTP ${response.code}")
             val body = response.body ?: throw IOException("Resposta vazia")
             val contentLength = body.contentLength()
+            if (contentLength > MediaGuards.MAX_DOWNLOAD_BYTES) {
+                throw IOException("Arquivo excede o limite máximo suportado")
+            }
+            MediaGuards.ensureCacheSpace(destination.parentFile, contentLength.coerceAtLeast(0L))
             val effectiveTotal = if (totalHint > 0L) totalHint else if (contentLength > 0L) baseBytes + contentLength else 0L
             var written = 0L
             var lastUpdate = 0L
+            var lastSpaceCheck = 0L
             body.byteStream().use { input ->
                 destination.outputStream().use { output ->
                     val buffer = ByteArray(64 * 1024)
@@ -290,8 +302,15 @@ class DownloadWorker(
                         if (isStopped) throw IOException("Cancelado")
                         val read = input.read(buffer)
                         if (read <= 0) break
-                        output.write(buffer, 0, read)
                         written += read
+                        if (written > MediaGuards.MAX_DOWNLOAD_BYTES) {
+                            throw IOException("Arquivo excede o limite máximo suportado")
+                        }
+                        if (written - lastSpaceCheck >= 8L * 1024 * 1024) {
+                            lastSpaceCheck = written
+                            MediaGuards.ensureCacheSpace(destination.parentFile)
+                        }
+                        output.write(buffer, 0, read)
                         val now = System.currentTimeMillis()
                         if (now - lastUpdate > 400) {
                             lastUpdate = now
@@ -324,12 +343,25 @@ class DownloadWorker(
         val chunkSize = 4L * 1024 * 1024
         var start = if (destination.exists()) destination.length() else 0L
         var written = start
-        var total = totalHint
+        var total = totalHint.coerceIn(0L, MediaGuards.MAX_DOWNLOAD_BYTES)
         var lastUpdate = 0L
+        var chunks = 0
+        val deadlineNs = System.nanoTime() + MediaGuards.MAX_RANGED_DURATION_MS * 1_000_000L
+        MediaGuards.ensureCacheSpace(destination.parentFile)
         java.io.FileOutputStream(destination, start > 0).use { output ->
             while (true) {
                 if (isStopped) throw IOException("Cancelado")
-                val end = start + chunkSize - 1
+                if (System.nanoTime() > deadlineNs) {
+                    throw IOException("Tempo limite total do download excedido")
+                }
+                if (chunks >= MediaGuards.MAX_RANGED_CHUNKS) {
+                    throw IOException("Limite máximo de blocos de download excedido")
+                }
+                if (written >= MediaGuards.MAX_DOWNLOAD_BYTES) {
+                    throw IOException("Arquivo excede o limite máximo suportado")
+                }
+                val remainingCap = MediaGuards.MAX_DOWNLOAD_BYTES - written
+                val end = start + minOf(chunkSize, remainingCap) - 1
                 var chunkBytes = 0L
                 var finished = false
                 val request = Request.Builder()
@@ -344,19 +376,9 @@ class DownloadWorker(
                     when (response.code) {
                         200 -> {
                             if (start > 0L) throw IOException("Range ignorado")
-                            body.byteStream().use { input ->
-                                chunkBytes = input.copyTo(output)
-                            }
-                            written += chunkBytes
-                            start += chunkBytes
-                            finished = true
-                        }
-                        206 -> {
-                            if (total <= 0) {
-                                total = response.header("Content-Range")
-                                    ?.substringAfterLast('/')
-                                    ?.toLongOrNull()
-                                    ?: 0L
+                            val contentLength = body.contentLength()
+                            if (contentLength > MediaGuards.MAX_DOWNLOAD_BYTES) {
+                                throw IOException("Arquivo excede o limite máximo suportado")
                             }
                             body.byteStream().use { input ->
                                 val buffer = ByteArray(64 * 1024)
@@ -364,9 +386,37 @@ class DownloadWorker(
                                     if (isStopped) throw IOException("Cancelado")
                                     val read = input.read(buffer)
                                     if (read <= 0) break
+                                    written += read
+                                    if (written > MediaGuards.MAX_DOWNLOAD_BYTES) {
+                                        throw IOException("Arquivo excede o limite máximo suportado")
+                                    }
                                     output.write(buffer, 0, read)
                                     chunkBytes += read
+                                    start += read
+                                }
+                            }
+                            finished = true
+                        }
+                        206 -> {
+                            val headerTotal = MediaGuards.parseBoundedContentRangeTotal(
+                                response.header("Content-Range"),
+                                MediaGuards.MAX_DOWNLOAD_BYTES
+                            )
+                            if (total <= 0L && headerTotal != null) {
+                                total = headerTotal
+                            }
+                            body.byteStream().use { input ->
+                                val buffer = ByteArray(64 * 1024)
+                                while (true) {
+                                    if (isStopped) throw IOException("Cancelado")
+                                    val read = input.read(buffer)
+                                    if (read <= 0) break
                                     written += read
+                                    if (written > MediaGuards.MAX_DOWNLOAD_BYTES) {
+                                        throw IOException("Arquivo excede o limite máximo suportado")
+                                    }
+                                    output.write(buffer, 0, read)
+                                    chunkBytes += read
                                     start += read
                                     val now = System.currentTimeMillis()
                                     if (now - lastUpdate > 400) {
@@ -381,12 +431,14 @@ class DownloadWorker(
                         else -> throw IOException("HTTP ${response.code}")
                     }
                 }
+                chunks++
+                MediaGuards.ensureCacheSpace(destination.parentFile)
                 onBytes(written)
                 report(id, baseBytes + written, total, title)
                 if (finished) break
                 if (chunkBytes <= 0L) break
-                if (total > 0 && start >= total) break
-                if (total <= 0 && chunkBytes < chunkSize) break
+                if (total > 0L && start >= total) break
+                if (total <= 0L && chunkBytes < chunkSize) break
             }
         }
         destination
@@ -424,11 +476,16 @@ class DownloadWorker(
             }
             val uri = resolver.insert(target.first, values)
                 ?: throw IOException("MediaStore recusou o arquivo")
-            resolver.openOutputStream(uri)?.use { output ->
-                file.inputStream().use { input -> input.copyTo(output) }
-            } ?: throw IOException("Não foi possível abrir a saída")
-            val done = ContentValues().apply { put(MediaStore.MediaColumns.IS_PENDING, 0) }
-            resolver.update(uri, done, null, null)
+            try {
+                resolver.openOutputStream(uri)?.use { output ->
+                    file.inputStream().use { input -> input.copyTo(output) }
+                } ?: throw IOException("Não foi possível abrir a saída")
+                val done = ContentValues().apply { put(MediaStore.MediaColumns.IS_PENDING, 0) }
+                resolver.update(uri, done, null, null)
+            } catch (throwable: Throwable) {
+                runCatching { resolver.delete(uri, null, null) }
+                throw throwable
+            }
             uri
         } else {
             val folder = when (kind) {
@@ -438,7 +495,13 @@ class DownloadWorker(
             }
             val dir = File(Environment.getExternalStoragePublicDirectory(folder), "Vera Downloader")
             if (!dir.exists()) dir.mkdirs()
-            val target = File(dir, fileName)
+            val safeName = File(fileName).name
+            val target = File(dir, safeName)
+            val dirCanonical = dir.canonicalPath
+            val targetCanonical = target.canonicalPath
+            if (!targetCanonical.startsWith("$dirCanonical${File.separator}")) {
+                throw IOException("Nome de arquivo inválido")
+            }
             file.inputStream().use { input -> target.outputStream().use { input.copyTo(it) } }
             MediaScannerConnection.scanFile(
                 applicationContext, arrayOf(target.absolutePath), arrayOf(mime), null

@@ -15,6 +15,7 @@ import com.vera.downloader.core.LinkDetector
 import com.vera.downloader.core.MediaItem
 import com.vera.downloader.core.MediaKind
 import com.vera.downloader.core.ParseResult
+import com.vera.downloader.core.UrlSafety
 import com.vera.downloader.data.DownloadRecord
 import com.vera.downloader.data.DownloadRules
 import com.vera.downloader.data.Graph
@@ -97,19 +98,34 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     ) {
         val value = (text ?: _state.value.input).trim()
         if (value.isEmpty()) return
-        val urls = LinkDetector.extractAll(value)
+        val urls = LinkDetector.extractAll(value).take(MAX_BATCH_URLS)
+        val shouldDownload = shouldAutoStartDownload(
+            startDownload = startDownload,
+            allowAutoDownload = allowAutoDownload,
+            autoDownloadEnabled = _state.value.settings.autoDownload
+        )
         if (urls.size > 1) {
-            batchDownload(urls)
+            if (shouldDownload) {
+                batchDownload(urls)
+            } else {
+                _state.update {
+                    it.copy(
+                        input = urls.joinToString("\n"),
+                        loading = false,
+                        error = null,
+                        result = null,
+                        screen = Screen.Home
+                    )
+                }
+            }
             return
         }
-        _state.update { it.copy(loading = true, error = null) }
+        _state.update { it.copy(loading = true, error = null, result = null) }
         parseJob?.cancel()
         parseJob = viewModelScope.launch {
             try {
                 val result = Graph.parsers.parse(value)
                 _state.update { it.copy(loading = false, result = result, screen = Screen.Preview) }
-                val shouldDownload = startDownload ||
-                    (allowAutoDownload && _state.value.settings.autoDownload)
                 if (shouldDownload) {
                     val autoItem = DownloadRules.selectPrimaryItem(
                         result.items,
@@ -139,7 +155,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _state.update { it.copy(loading = true, error = null) }
         parseJob?.cancel()
         parseJob = viewModelScope.launch {
-            for (url in urls) {
+            for (url in urls.take(MAX_BATCH_URLS)) {
                 try {
                     val result = Graph.parsers.parse(url)
                     val item = result.items.firstOrNull { it.kind == MediaKind.VIDEO }
@@ -160,9 +176,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun onShared(text: String) {
-        val first = LinkDetector.extract(text) ?: return
-        _state.update { it.copy(input = text.trim(), screen = Screen.Home) }
-        parse(if (LinkDetector.extractAll(text).size > 1) text else first, allowAutoDownload = true)
+        val urls = LinkDetector.extractAll(text).take(MAX_BATCH_URLS)
+        if (urls.isEmpty()) return
+        val sanitizedInput = urls.joinToString("\n")
+        _state.update { it.copy(input = sanitizedInput, screen = Screen.Home) }
+        parse(if (urls.size > 1) sanitizedInput else urls.first(), allowAutoDownload = true)
     }
 
     fun download(item: MediaItem) {
@@ -197,6 +215,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             .filter { it.status == "ERROR" }
             .map { it.sourceUrl }
             .distinct()
+            .take(MAX_BATCH_URLS)
         if (urls.isEmpty()) return
         _state.update { it.copy(loading = true) }
         viewModelScope.launch {
@@ -366,15 +385,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
         runCatching {
             RingtoneManager.setActualDefaultRingtoneUri(app, RingtoneManager.TYPE_RINGTONE, uri)
+        }.onSuccess {
+            _state.update { it.copy(toast = "Toque definido") }
+        }.onFailure {
+            _state.update { it.copy(toast = "Não foi possível definir o toque") }
         }
-        _state.update { it.copy(toast = "Toque definido") }
     }
 
     fun openInBrowser() {
-        val url = _state.value.result?.sourceUrl ?: _state.value.input
-        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url))
-            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        runCatching { getApplication<Application>().startActivity(intent) }
+        val candidate = _state.value.result?.sourceUrl ?: LinkDetector.extract(_state.value.input)
+        launchSafeBrowserIntent(candidate)
     }
 
     fun retry(record: DownloadRecord) {
@@ -434,19 +454,23 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun openSource(record: DownloadRecord) {
-        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(record.sourceUrl))
-            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        runCatching { getApplication<Application>().startActivity(intent) }
+        launchSafeBrowserIntent(record.sourceUrl)
     }
 
     fun openAuthor(author: String) {
         val record = _state.value.history.firstOrNull { it.author == author } ?: return
         val url = if (record.platform.equals("TIKTOK", ignoreCase = true)) {
-            "https://www.tiktok.com/@$author"
+            "https://www.tiktok.com/@${Uri.encode(author.trimStart('@'))}"
         } else {
             record.sourceUrl
         }
-        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url))
+        launchSafeBrowserIntent(url)
+    }
+
+    private fun launchSafeBrowserIntent(rawUrl: String?) {
+        val safeUrl = UrlSafety.sanitizeBrowserUrl(rawUrl) ?: return
+        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(safeUrl))
+            .addCategory(Intent.CATEGORY_BROWSABLE)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         runCatching { getApplication<Application>().startActivity(intent) }
     }
@@ -476,5 +500,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun cancelDemo() {
         Graph.settings.setPremium(false)
         _state.update { it.copy(toast = "Assinatura de demonstração cancelada") }
+    }
+
+    companion object {
+        internal const val MAX_BATCH_URLS = 20
+
+        internal fun shouldAutoStartDownload(
+            startDownload: Boolean,
+            allowAutoDownload: Boolean,
+            autoDownloadEnabled: Boolean
+        ): Boolean = startDownload || (allowAutoDownload && autoDownloadEnabled)
     }
 }

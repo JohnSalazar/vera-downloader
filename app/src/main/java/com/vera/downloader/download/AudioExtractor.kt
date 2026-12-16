@@ -9,7 +9,11 @@ import java.nio.ByteBuffer
 
 /** Extrai a faixa de áudio de um MP4/M4A para um arquivo M4A, sem recodificar. */
 object AudioExtractor {
-    fun extract(video: File, output: File): Boolean {
+    fun extract(
+        video: File,
+        output: File,
+        isCancelled: () -> Boolean = { false }
+    ): Boolean {
         var extractor: MediaExtractor? = null
         var muxer: MediaMuxer? = null
         var started = false
@@ -25,15 +29,18 @@ object AudioExtractor {
             muxer.start()
             started = true
             extractor.selectTrack(track)
-            val buffer = ByteBuffer.allocateDirect(
-                if (format.containsKey(MediaFormat.KEY_MAX_INPUT_SIZE)) {
-                    format.getInteger(MediaFormat.KEY_MAX_INPUT_SIZE)
-                } else {
-                    1 shl 20
-                }
-            )
+            val hinted = if (format.containsKey(MediaFormat.KEY_MAX_INPUT_SIZE)) {
+                format.getInteger(MediaFormat.KEY_MAX_INPUT_SIZE)
+            } else null
+            val buffer = ByteBuffer.allocateDirect(MediaGuards.safeDirectBufferSize(hinted))
             val info = MediaCodec.BufferInfo()
+            val deadlineNs = System.nanoTime() + MediaGuards.MAX_MEDIA_PROCESS_MS * 1_000_000L
+            var samples = 0
             while (true) {
+                if (isCancelled() || System.nanoTime() > deadlineNs || samples >= MediaGuards.MAX_MEDIA_SAMPLES) {
+                    output.delete()
+                    return false
+                }
                 val size = extractor.readSampleData(buffer, 0)
                 if (size < 0) break
                 info.offset = 0
@@ -41,6 +48,7 @@ object AudioExtractor {
                 info.presentationTimeUs = extractor.sampleTime
                 info.flags = sampleBufferFlags(extractor.sampleFlags)
                 muxer.writeSampleData(outTrack, buffer, info)
+                samples++
                 if (!extractor.advance()) break
             }
             muxer.stop()

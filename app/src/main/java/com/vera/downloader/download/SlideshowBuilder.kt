@@ -5,6 +5,7 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.Matrix
 import android.graphics.Paint
 import android.media.MediaCodec
 import android.media.MediaCodecInfo
@@ -12,11 +13,13 @@ import android.media.MediaFormat
 import android.media.MediaMetadataRetriever
 import android.media.MediaMuxer
 import android.util.Log
+import com.vera.downloader.core.UrlSafety
 import com.vera.downloader.data.Graph
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.Request
 import java.io.File
+import java.io.IOException
 import java.nio.ByteBuffer
 
 /**
@@ -35,56 +38,38 @@ object SlideshowBuilder {
         output: File,
         headers: Map<String, String>,
         coverUrl: String? = null,
+        isCancelled: () -> Boolean = { false },
         onProgress: suspend (Float) -> Unit
     ): File? = withContext(Dispatchers.IO) {
-        val dir = File(context.cacheDir, "slideshow").apply { mkdirs() }
+        val dir = File(context.cacheDir, "slideshow_${System.nanoTime()}").apply { mkdirs() }
         val bitmaps = mutableListOf<Bitmap>()
         try {
             val width = if (imageUrls.size > 4) 720 else WIDTH
             val height = if (width == WIDTH) HEIGHT else 1280
             for ((index, url) in imageUrls.take(6).withIndex()) {
+                if (isCancelled()) return@withContext null
                 val file = File(dir, "img_$index")
                 runCatching {
-                    val request = Request.Builder()
-                        .url(url)
-                        .apply { headers.forEach { (key, value) -> header(key, value) } }
-                        .build()
-                    Graph.http.okHttp.newCall(request).execute().use { response ->
-                        if (!response.isSuccessful) error("HTTP ${response.code}")
-                        response.body?.byteStream()?.use { input ->
-                            file.outputStream().use { outputStream -> input.copyTo(outputStream) }
-                        }
+                    downloadBoundedImage(url, file, headers, isCancelled)
+                    val bitmap = decode(file)
+                    if (bitmap != null) {
+                        bitmaps += fitFrame(bitmap, width, height)
                     }
-                }
-                val bitmap = runCatching { decode(file) }.getOrNull()
-                if (bitmap != null) {
-                    bitmaps += fitFrame(bitmap, width, height)
-                    if (bitmap !== bitmaps.last()) bitmap.recycle()
                 }
                 file.delete()
             }
-            if (bitmaps.isEmpty() && !coverUrl.isNullOrBlank()) {
+            if (bitmaps.isEmpty() && !coverUrl.isNullOrBlank() && !isCancelled()) {
                 val cover = File(dir, "cover")
                 runCatching {
-                    val request = Request.Builder()
-                        .url(coverUrl)
-                        .apply { headers.forEach { (key, value) -> header(key, value) } }
-                        .build()
-                    Graph.http.okHttp.newCall(request).execute().use { response ->
-                        if (!response.isSuccessful) error("HTTP ${response.code}")
-                        response.body?.byteStream()?.use { input ->
-                            cover.outputStream().use { outputStream -> input.copyTo(outputStream) }
-                        }
+                    downloadBoundedImage(coverUrl, cover, headers, isCancelled)
+                    val bitmap = decode(cover)
+                    if (bitmap != null) {
+                        bitmaps += fitFrame(bitmap, width, height)
                     }
-                }
-                val bitmap = runCatching { decode(cover) }.getOrNull()
-                if (bitmap != null) {
-                    bitmaps += fitFrame(bitmap, width, height)
-                    if (bitmap !== bitmaps.last()) bitmap.recycle()
                 }
                 cover.delete()
             }
-            if (bitmaps.isEmpty()) return@withContext null
+            if (bitmaps.isEmpty() || isCancelled()) return@withContext null
 
             val durationMs = audio?.let { durationOf(it) } ?: 15_000L
             val safeDuration = durationMs.coerceIn(1_000L, 180_000L)
@@ -94,15 +79,16 @@ object SlideshowBuilder {
                 "VeraSlideshow",
                 "images=${imageUrls.size} bitmaps=${bitmaps.size} frames=$frameCount audio=${audio?.length()}"
             )
-            val encoded = encode(bitmaps, frameCount, videoOnly, onProgress, width, height)
+            val encoded = encode(bitmaps, frameCount, videoOnly, onProgress, width, height, isCancelled)
             Log.d("VeraSlideshow", "encoded=$encoded size=${videoOnly.length()}")
+            if (isCancelled()) return@withContext null
             if (!encoded && width != 720) {
                 // Alguns encoders recusam 1080p; tenta 720p antes de desistir.
                 val small = bitmaps.map {
                     Bitmap.createScaledBitmap(it, 720, 1280, true)
                 }
                 videoOnly.delete()
-                val retry = encode(small, frameCount, videoOnly, onProgress, 720, 1280)
+                val retry = encode(small, frameCount, videoOnly, onProgress, 720, 1280, isCancelled)
                 small.forEach { it.recycle() }
                 if (!retry) {
                     videoOnly.delete()
@@ -120,7 +106,7 @@ object SlideshowBuilder {
                 return@withContext output
             }
             output.delete()
-            val muxed = Mp4Remuxer.remux(videoOnly, audio, output)
+            val muxed = Mp4Remuxer.remux(videoOnly, audio, output, isCancelled)
             Log.d(
                 "VeraSlideshow",
                 "remux=$muxed video=${videoOnly.length()} audio=${audio.length()} output=${output.length()}"
@@ -136,6 +122,45 @@ object SlideshowBuilder {
             }
         } finally {
             bitmaps.forEach { runCatching { it.recycle() } }
+            runCatching { dir.deleteRecursively() }
+        }
+    }
+
+    private fun downloadBoundedImage(
+        rawUrl: String,
+        target: File,
+        headers: Map<String, String>,
+        isCancelled: () -> Boolean
+    ) {
+        val safeUrl = UrlSafety.sanitizeHttpsUrl(rawUrl)
+            ?: throw IOException("URL de imagem não permitida")
+        MediaGuards.ensureCacheSpace(target.parentFile)
+        val request = Request.Builder()
+            .url(safeUrl)
+            .apply { headers.forEach { (key, value) -> header(key, value) } }
+            .build()
+        Graph.http.okHttp.newCall(request).execute().use { response ->
+            if (!response.isSuccessful) throw IOException("HTTP ${response.code}")
+            val body = response.body ?: throw IOException("Resposta vazia")
+            if (body.contentLength() > MediaGuards.MAX_SLIDESHOW_IMAGE_BYTES) {
+                throw IOException("Imagem excede o limite máximo suportado")
+            }
+            body.byteStream().use { input ->
+                target.outputStream().use { outputStream ->
+                    val buffer = ByteArray(32 * 1024)
+                    var written = 0L
+                    while (true) {
+                        if (isCancelled()) throw IOException("Cancelado")
+                        val read = input.read(buffer)
+                        if (read <= 0) break
+                        written += read
+                        if (written > MediaGuards.MAX_SLIDESHOW_IMAGE_BYTES) {
+                            throw IOException("Imagem excede o limite máximo suportado")
+                        }
+                        outputStream.write(buffer, 0, read)
+                    }
+                }
+            }
         }
     }
 
@@ -153,7 +178,7 @@ object SlideshowBuilder {
     private fun decode(file: File): Bitmap? {
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeFile(file.absolutePath, bounds)
-        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+        if (!MediaGuards.isAcceptableImageDimensions(bounds.outWidth, bounds.outHeight)) return null
         var sample = 1
         while (bounds.outWidth / sample > 2200 || bounds.outHeight / sample > 2200) {
             sample *= 2
@@ -164,48 +189,44 @@ object SlideshowBuilder {
 
     private fun fitFrame(source: Bitmap, width: Int, height: Int): Bitmap {
         val frame = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
-        val canvas = Canvas(frame)
-        val paint = Paint(Paint.FILTER_BITMAP_FLAG)
+        try {
+            val canvas = Canvas(frame)
+            val paint = Paint(Paint.FILTER_BITMAP_FLAG)
 
-        val backgroundScale = maxOf(
-            width.toFloat() / source.width,
-            height.toFloat() / source.height
-        )
-        val background = Bitmap.createScaledBitmap(
-            source,
-            (source.width * backgroundScale).toInt().coerceAtLeast(width),
-            (source.height * backgroundScale).toInt().coerceAtLeast(height),
-            true
-        )
-        canvas.drawBitmap(
-            background,
-            (width - background.width) / 2f,
-            (height - background.height) / 2f,
-            paint
-        )
-        if (background !== source) background.recycle()
-        canvas.drawColor(Color.argb(70, 0, 0, 0))
+            val backgroundScale = maxOf(
+                width.toFloat() / source.width,
+                height.toFloat() / source.height
+            )
+            val bgMatrix = Matrix().apply {
+                setScale(backgroundScale, backgroundScale)
+                postTranslate(
+                    (width - source.width * backgroundScale) / 2f,
+                    (height - source.height * backgroundScale) / 2f
+                )
+            }
+            canvas.drawBitmap(source, bgMatrix, paint)
+            canvas.drawColor(Color.argb(70, 0, 0, 0))
 
-        val padding = 42f
-        val foregroundScale = minOf(
-            (width - padding * 2) / source.width,
-            (height - padding * 2) / source.height
-        )
-        val foreground = Bitmap.createScaledBitmap(
-            source,
-            (source.width * foregroundScale).toInt().coerceAtLeast(1),
-            (source.height * foregroundScale).toInt().coerceAtLeast(1),
-            true
-        )
-        canvas.drawBitmap(
-            foreground,
-            (width - foreground.width) / 2f,
-            (height - foreground.height) / 2f,
-            paint
-        )
-        if (foreground !== source) foreground.recycle()
-        source.recycle()
-        return frame
+            val padding = 42f
+            val foregroundScale = minOf(
+                (width - padding * 2) / source.width,
+                (height - padding * 2) / source.height
+            )
+            val fgMatrix = Matrix().apply {
+                setScale(foregroundScale, foregroundScale)
+                postTranslate(
+                    (width - source.width * foregroundScale) / 2f,
+                    (height - source.height * foregroundScale) / 2f
+                )
+            }
+            canvas.drawBitmap(source, fgMatrix, paint)
+            return frame
+        } catch (throwable: Throwable) {
+            runCatching { frame.recycle() }
+            throw throwable
+        } finally {
+            runCatching { source.recycle() }
+        }
     }
 
     private suspend fun encode(
@@ -214,7 +235,8 @@ object SlideshowBuilder {
         output: File,
         onProgress: suspend (Float) -> Unit,
         width: Int,
-        height: Int
+        height: Int,
+        isCancelled: () -> Boolean
     ): Boolean {
         var codec: MediaCodec? = null
         var muxer: MediaMuxer? = null
@@ -240,7 +262,14 @@ object SlideshowBuilder {
             var frame = 0
             var eosQueued = false
             var eosWritten = false
+            var stallIterations = 0
+            val deadlineNs = System.nanoTime() + MediaGuards.MAX_MEDIA_PROCESS_MS * 1_000_000L
             while (!eosWritten) {
+                if (isCancelled()) return false
+                if (System.nanoTime() > deadlineNs) {
+                    error("Tempo limite excedido ao codificar slideshow")
+                }
+                var progressed = false
                 if (!eosQueued && frame < frameCount) {
                     val inputIndex = codec.dequeueInputBuffer(10_000)
                     if (inputIndex >= 0) {
@@ -257,6 +286,7 @@ object SlideshowBuilder {
                             0
                         )
                         frame++
+                        progressed = true
                         onProgress((frame.toFloat() / frameCount).coerceIn(0f, 1f))
                     }
                 } else if (!eosQueued) {
@@ -265,14 +295,16 @@ object SlideshowBuilder {
                         codec.queueInputBuffer(inputIndex, 0, 0, frame * 1_000_000L / FPS,
                             MediaCodec.BUFFER_FLAG_END_OF_STREAM)
                         eosQueued = true
+                        progressed = true
                     }
                 }
                 while (true) {
-                    val outputIndex = codec.dequeueOutputBuffer(info, 0)
+                    val outputIndex = codec.dequeueOutputBuffer(info, if (eosQueued) 10_000 else 0)
                     if (outputIndex == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
                         track = muxer.addTrack(codec.outputFormat)
                         muxer.start()
                         started = true
+                        progressed = true
                     } else if (outputIndex >= 0) {
                         val buffer = codec.getOutputBuffer(outputIndex)
                         if (buffer != null && info.size > 0 && started &&
@@ -284,12 +316,18 @@ object SlideshowBuilder {
                             samples++
                         }
                         codec.releaseOutputBuffer(outputIndex, false)
+                        progressed = true
                         if ((info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) {
                             eosWritten = true
                         }
                     } else {
                         break
                     }
+                }
+                if (progressed) {
+                    stallIterations = 0
+                } else if (++stallIterations > MediaGuards.MAX_CODEC_STALL_ITERATIONS) {
+                    error("Encoder de slideshow parou de responder")
                 }
             }
             samples > 0 && output.length() > 0
@@ -306,10 +344,14 @@ object SlideshowBuilder {
     }
 
     private fun fillYuv(bitmap: Bitmap, buffer: ByteBuffer, argb: IntArray, width: Int, height: Int) {
-        bitmap.getPixels(argb, 0, width, 0, 0, width, height)
         val ySize = width * height
         val uvSize = ySize / 4
+        val required = ySize + uvSize * 2
         buffer.clear()
+        if (buffer.remaining() < required) {
+            error("Buffer de entrada do codec insuficiente (${buffer.remaining()} < $required)")
+        }
+        bitmap.getPixels(argb, 0, width, 0, 0, width, height)
         for (color in argb) {
             val r = (color shr 16) and 0xFF
             val g = (color shr 8) and 0xFF

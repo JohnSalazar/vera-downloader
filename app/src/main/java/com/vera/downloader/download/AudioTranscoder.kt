@@ -14,7 +14,11 @@ import java.nio.ByteBuffer
  * para AAC-LC, permitindo juntar com o vídeo gerado.
  */
 object AudioTranscoder {
-    fun toAac(input: File, output: File): Boolean {
+    fun toAac(
+        input: File,
+        output: File,
+        isCancelled: () -> Boolean = { false }
+    ): Boolean {
         output.delete()
         var extractor: MediaExtractor? = null
         var decoder: MediaCodec? = null
@@ -62,8 +66,15 @@ object AudioTranscoder {
             var encoderEos = false
             var encoderDone = false
             var outputTrack = -1
+            var stallIterations = 0
+            val deadlineNs = System.nanoTime() + MediaGuards.MAX_MEDIA_PROCESS_MS * 1_000_000L
 
             while (!encoderDone) {
+                if (isCancelled() || System.nanoTime() > deadlineNs) {
+                    output.delete()
+                    return false
+                }
+                var progressed = false
                 if (!inputDone) {
                     val index = decoder.dequeueInputBuffer(5_000)
                     if (index >= 0) {
@@ -80,31 +91,56 @@ object AudioTranscoder {
                             decoder.queueInputBuffer(index, 0, size, extractor.sampleTime, 0)
                             extractor.advance()
                         }
+                        progressed = true
                     }
                 }
 
                 while (true) {
                     val index = decoder.dequeueOutputBuffer(decoderInfo, 0)
                     if (index == MediaCodec.INFO_TRY_AGAIN_LATER) break
-                    if (index == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) continue
+                    if (index == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
+                        progressed = true
+                        continue
+                    }
                     if (index < 0) break
+                    progressed = true
                     if (decoderInfo.size > 0) {
-                        val encoderIndex = encoder.dequeueInputBuffer(10_000)
-                        if (encoderIndex >= 0) {
-                            val source = decoder.getOutputBuffer(index)
-                            val target = encoder.getInputBuffer(encoderIndex)
-                            if (source != null && target != null) {
-                                source.position(decoderInfo.offset)
-                                source.limit(decoderInfo.offset + decoderInfo.size)
+                        val source = decoder.getOutputBuffer(index)
+                        if (source != null) {
+                            var offset = decoderInfo.offset
+                            var remaining = decoderInfo.size
+                            var chunkIndex = 0
+                            while (remaining > 0 && !isCancelled() && System.nanoTime() <= deadlineNs) {
+                                val encoderIndex = encoder.dequeueInputBuffer(10_000)
+                                if (encoderIndex < 0) {
+                                    // Drena saída do encoder para evitar deadlock em frames PCM grandes
+                                    drainEncoder(encoder, encoderInfo, muxer, outputTrack, started) { newTrack, nowStarted, done ->
+                                        outputTrack = newTrack
+                                        started = nowStarted
+                                        if (done) encoderDone = true
+                                    }
+                                    continue
+                                }
+                                val target = encoder.getInputBuffer(encoderIndex) ?: break
                                 target.clear()
+                                val toCopy = minOf(remaining, target.remaining())
+                                if (toCopy <= 0) {
+                                    encoder.queueInputBuffer(encoderIndex, 0, 0, decoderInfo.presentationTimeUs, 0)
+                                    break
+                                }
+                                source.limit(offset + toCopy)
+                                source.position(offset)
                                 target.put(source)
                                 encoder.queueInputBuffer(
                                     encoderIndex,
                                     0,
-                                    decoderInfo.size,
-                                    decoderInfo.presentationTimeUs,
+                                    toCopy,
+                                    decoderInfo.presentationTimeUs + chunkIndex,
                                     0
                                 )
+                                offset += toCopy
+                                remaining -= toCopy
+                                chunkIndex++
                             }
                         }
                     }
@@ -122,31 +158,21 @@ object AudioTranscoder {
                             MediaCodec.BUFFER_FLAG_END_OF_STREAM
                         )
                         encoderEos = true
+                        progressed = true
                     }
                 }
 
-                while (true) {
-                    val index = encoder.dequeueOutputBuffer(encoderInfo, 0)
-                    if (index == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
-                        outputTrack = muxer.addTrack(encoder.outputFormat)
-                        muxer.start()
-                        started = true
-                    } else if (index >= 0) {
-                        if (encoderInfo.size > 0 && started) {
-                            val buffer = encoder.getOutputBuffer(index)
-                            if (buffer != null) {
-                                buffer.position(encoderInfo.offset)
-                                buffer.limit(encoderInfo.offset + encoderInfo.size)
-                                muxer.writeSampleData(outputTrack, buffer, encoderInfo)
-                            }
-                        }
-                        encoder.releaseOutputBuffer(index, false)
-                        if ((encoderInfo.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) {
-                            encoderDone = true
-                        }
-                    } else {
-                        break
-                    }
+                val drained = drainEncoder(encoder, encoderInfo, muxer, outputTrack, started) { newTrack, nowStarted, done ->
+                    outputTrack = newTrack
+                    started = nowStarted
+                    if (done) encoderDone = true
+                }
+                if (drained) progressed = true
+
+                if (progressed) {
+                    stallIterations = 0
+                } else if (++stallIterations > MediaGuards.MAX_CODEC_STALL_ITERATIONS) {
+                    error("Transcodificador de áudio parou de responder")
                 }
             }
             if (started) muxer.stop()
@@ -163,5 +189,47 @@ object AudioTranscoder {
             runCatching { encoder?.release() }
             runCatching { extractor?.release() }
         }
+    }
+
+    private fun drainEncoder(
+        encoder: MediaCodec,
+        encoderInfo: MediaCodec.BufferInfo,
+        muxer: MediaMuxer,
+        currentTrack: Int,
+        currentlyStarted: Boolean,
+        onState: (track: Int, started: Boolean, eos: Boolean) -> Unit
+    ): Boolean {
+        var track = currentTrack
+        var started = currentlyStarted
+        var anyProgress = false
+        while (true) {
+            val index = encoder.dequeueOutputBuffer(encoderInfo, 0)
+            if (index == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
+                track = muxer.addTrack(encoder.outputFormat)
+                muxer.start()
+                started = true
+                anyProgress = true
+                onState(track, started, false)
+            } else if (index >= 0) {
+                anyProgress = true
+                if (encoderInfo.size > 0 && started) {
+                    val buffer = encoder.getOutputBuffer(index)
+                    if (buffer != null) {
+                        buffer.position(encoderInfo.offset)
+                        buffer.limit(encoderInfo.offset + encoderInfo.size)
+                        muxer.writeSampleData(track, buffer, encoderInfo)
+                    }
+                }
+                encoder.releaseOutputBuffer(index, false)
+                val eos = (encoderInfo.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0
+                if (eos) {
+                    onState(track, started, true)
+                    break
+                }
+            } else {
+                break
+            }
+        }
+        return anyProgress
     }
 }
